@@ -1,0 +1,16 @@
+# Core Document Parsing & Sample Generation
+pypdf>=5.0.0
+python-docx>=1.1.0
+reportlab>=4.0.0
+
+# LLM Integration & Schema Validation
+openai>=1.50.0
+pydantic>=2.0.0
+python-dotenv>=1.0.0
+
+# Terminal Formatting
+colorama>=0.4.6
+
+# Testing & Coverage
+pytest>=8.0.0
+pytest-cov>=5.0.0
