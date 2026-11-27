@@ -1,0 +1,16 @@
+============================================================
+FRANK MOORE - Backend Software Engineer
+Email: frank.moore@example.com | Location: Remote / USA
+============================================================
+
+PROFESSIONAL SUMMARY:
+Backend developer specializing in distributed microservices, network protocols, and high concurrency. Strong proficiency in Go and Python with focus on low-latency data access.
+
+CORE TECHNICAL SKILLS:
+Go, Python, gRPC, Redis, PostgreSQL, Docker, Kafka, Linux
+
+WORK EXPERIENCE:
+
+* Backend Engineer | HyperScale Networks (2021 - Present)
+  - Implemented low-latency gRPC services in Go and Python microservices for payment routing.
+  - Configured Redis caching strategies that cut database read pressure by 60%.

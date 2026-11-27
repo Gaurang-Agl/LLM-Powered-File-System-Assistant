@@ -1,0 +1,21 @@
+============================================================
+BOB WILLIAMS - Senior Frontend Developer
+Email: bob.williams@example.com | Location: Remote / USA
+============================================================
+
+PROFESSIONAL SUMMARY:
+Passionate Frontend Web Developer with 7 years of specialized focus on React, TypeScript, Next.js, and modern user interfaces. Dedicated to accessibility and responsive design.
+
+CORE TECHNICAL SKILLS:
+React, TypeScript, Next.js, JavaScript, HTML5, CSS3, Tailwind CSS, Redux, GraphQL
+
+WORK EXPERIENCE:
+
+* Lead Frontend Architect | PixelCraft Studios (2021 - Present)
+  - Engineered modern Next.js 14 web applications with server-side rendering and static optimization.
+  - Established component design systems in TypeScript and Tailwind CSS utilized by 40+ engineers.
+  - Improved Core Web Vitals resulting in 30% reduction in bounce rate across key landing pages.
+
+* UI/UX Frontend Engineer | WebFlow Dynamics (2017 - 2021)
+  - Migrated legacy client portals from AngularJS to React and Redux Toolkit.
+  - Implemented responsive layouts and automated end-to-end testing with Cypress.
