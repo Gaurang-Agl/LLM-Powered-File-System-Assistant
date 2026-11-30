@@ -1,0 +1,16 @@
+Resume Summary: John Doe
+================================================
+Source File: resumes/resume_john_doe.pdf
+Role / Title: Lead Python & Cloud Architect
+Word Count: 213 | Pages: 2
+Key Skills: Python, FastAPI, Django, PostgreSQL, Docker, AWS, Redis, Celery, Kafka
+
+Extracted Highlights:
+- Architected high-throughput Python REST APIs handling 150M+ requests daily with 99.99% uptime.
+- Led database indexing and asynchronous query optimization using PostgreSQL and asyncpg.
+- Automated multi-region AWS cloud deployments with Docker containers and Terraform.
+- Engineered distributed web workers using Celery and Redis to process millions of ETL jobs.
+
+Tool Trace:
+1. read_file(filepath='resumes/resume_john_doe.pdf')
+2. write_file(filepath='output/summary_resume_john_doe.txt')
