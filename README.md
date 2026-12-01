@@ -1,0 +1,404 @@
+# 📂 LLM-Powered File System Assistant
+
+[![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.14-3776AB?logo=python&logoColor=white)](requirements.txt)
+[![Tests](https://img.shields.io/badge/Tests-29%20passed-2ea44f?logo=pytest&logoColor=white)](tests/)
+[![Coverage](https://img.shields.io/badge/Coverage-82%25%20total%20(91%25%20fs__tools)-brightgreen)](tests/)
+[![Tool Calling](https://img.shields.io/badge/LLM-Function%20Calling-orange.svg)](https://platform.openai.com/docs/guides/function-calling)
+[![Security](https://img.shields.io/badge/Sandbox-Read%2FWrite%20Isolated-blue.svg)](fs_tools.py)
+
+A modular, sandboxed Python file-system assistant powered by Large Language Model (LLM) function calling. It discovers local directories, parses multi-format resume documents (`.pdf`, `.docx`, `.txt`), performs case-insensitive literal and cross-line keyword searches with contextual snippets, and atomically generates structured summary reports onto the filesystem.
+
+Designed around clean separation of concerns (`fs_tools.py` for sandboxed I/O and `llm_file_assistant.py` for multi-turn tool orchestration), strict Pydantic argument validation, minimal token overhead, and deterministic offline verification.
+
+---
+
+## 📚 Table of Contents
+
+- [🎯 Objectives & Key Capabilities](#-objectives--key-capabilities)
+- [🏗️ System Architecture & Execution Flow](#️-system-architecture--execution-flow)
+- [🛡️ Security, Sandboxing & Token Optimization](#️-security-sandboxing--token-optimization)
+- [📁 Project Structure](#-project-structure)
+- [🚀 Quickstart & Installation](#-quickstart--installation)
+- [💻 Usage & CLI Modes](#-usage--cli-modes)
+- [🛠️ Core Tools Reference (`fs_tools.py`)](#️-core-tools-reference-fs_toolspy)
+- [📋 Error Codes & Response Contracts](#-error-codes--response-contracts)
+- [📄 Sample Resume Dataset](#-sample-resume-dataset)
+- [🧪 Automated Testing & Coverage](#-automated-testing--coverage)
+- [🎥 Demo Video Walkthrough (2–3 Minutes)](#-demo-video-walkthrough-23-minutes)
+- [🔭 Limitations & Future Scope](#-limitations--future-scope)
+
+---
+
+## 🎯 Objectives & Key Capabilities
+
+- **LLM Function Calling / Tool Use (`llm_file_assistant.py`)**: Standard OpenAI-compatible JSON tool schemas (`tools=[{"type": "function", ...}]`) plus programmatic `to_anthropic_tools()` translation, executing an iterative multi-turn loop with parallel tool-call correlation.
+- **Structured Tool Interfaces (`fs_tools.py`)**: Predictable dictionary/list contracts with UTC ISO-8601 timestamps, POSIX-normalized paths, and machine-readable `error_code` diagnostics.
+- **Programmatic File I/O & Atomic Safety**: Windows- and POSIX-safe atomic writes via same-directory temporary files and `os.replace()`, automatic directory creation inside `output/`, and explicit overwrite tracking (`created` / `overwritten`).
+- **Multi-Format Document Parsing**:
+  - **PDF (`pypdf`)**: Multi-page extraction with page counts, encrypted PDF detection, and empty/image-only warnings.
+  - **DOCX (`python-docx`)**: Extracts body paragraphs, tables (deduplicating merged cells via `_tc`), headers, and footers.
+  - **TXT**: Encoding cascade (`utf-8` / `utf-8-sig` → `cp1252` → `latin-1`) with fallback warnings.
+- **Multi-Provider Support + Honest Offline Mock Mode**: Supports **Google Gemini API**, **OpenAI**, **Groq**, **Anthropic**, **Ollama**, and an explicit `--mock` deterministic simulator (`DeterministicMockEngine`) for zero-cost offline testing. Live API failures are surfaced transparently and are never silently replaced with mock outputs.
+
+---
+
+## 🏗️ System Architecture & Execution Flow
+
+### High-Level Component Architecture
+
+```mermaid
+flowchart TD
+    User["User Query (CLI / Interactive REPL / Demo)"] --> Assistant["LLMFileAssistant (llm_file_assistant.py)"]
+    Assistant --> Loop["Bounded Iterative Loop<br/>(max_turns=8, max_tool_calls=20)"]
+    Loop --> Provider["Provider Adapter<br/>(OpenAI-Compat / Anthropic / Mock)"]
+    Provider -->|"tool_calls"| Dispatcher["Registry & Pydantic Dispatcher<br/>(Allowlisted TOOL_DISPATCHER)"]
+
+    subgraph CoreTools ["Part A: Sandboxed File System Tools (fs_tools.py)"]
+        Dispatcher --> ListFiles["list_files(directory, extension)"]
+        Dispatcher --> SearchFile["search_in_file(filepath, keyword)"]
+        Dispatcher --> ReadFile["read_file(filepath)"]
+        Dispatcher --> WriteFile["write_file(filepath, content)"]
+    end
+
+    CoreTools -->|"Read Sandbox: resumes/, output/"| ReadFS[("resumes/")]
+    CoreTools -->|"Write Sandbox: output/ (.txt,.md,.json,.csv)"| WriteFS[("output/")]
+    CoreTools -->|"Compact JSON Result"| Loop
+    Loop --> Final["Grounded Final Response + Usage Telemetry"]
+```
+
+### Multi-Step Tool-Calling Sequence
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User
+    participant Agent as LLMFileAssistant
+    participant Dispatcher as Tool Dispatcher
+    participant FS as fs_tools (Sandboxed)
+
+    User->>Agent: "Find resumes mentioning Python experience"
+    Agent->>Dispatcher: list_files(directory="resumes")
+    Dispatcher->>FS: list_files("resumes")
+    FS-->>Dispatcher: 8 sorted file metadata entries
+    Dispatcher-->>Agent: Compact JSON list
+
+    Agent->>Dispatcher: Parallel search_in_file(..., keyword="Python") across 8 files
+    Dispatcher->>FS: search_in_file(...)
+    FS-->>Dispatcher: {match_count, matches_truncated, snippets}
+    Dispatcher-->>Agent: Tool results correlated by tool_call_id
+
+    Agent-->>User: Lists 6 matching candidates with line numbers & snippets
+```
+
+### Design Patterns Applied
+1. **Strategy Pattern (`fs_tools.py`)**: Format-specific extraction strategies (`_extract_pdf`, `_extract_docx`, `_extract_txt`) sit cleanly behind `read_file()` with zero LLM SDK imports.
+2. **Registry / Dispatcher Pattern (`llm_file_assistant.py`)**: An explicit allowlisted mapping (`TOOL_DISPATCHER`) paired with strict Pydantic models (`TOOL_ARG_MODELS`, `extra="forbid"`). Never uses `eval()` or `exec()`.
+3. **Adapter Pattern (`llm_file_assistant.py`)**: Normalizes provider interfaces behind a unified OpenAI-compatible Chat Completions path plus a `to_anthropic_tools()` / `_call_anthropic()` translator.
+
+---
+
+## 🛡️ Security, Sandboxing & Token Optimization
+
+### Security Boundaries
+- **Split Read / Write Sandboxes**: `_resolve_safe_path()` anchors relative paths to `PROJECT_ROOT` and resolves `..` segments and symlinks before checking containment:
+  - `read_file`, `list_files`, `search_in_file`: restricted to `resumes/` and `output/` (`.env`, `.py` source files, and parent directories are blocked with `ACCESS_DENIED`).
+  - `write_file`: restricted strictly to `output/` with an explicit extension allowlist (`.txt`, `.md`, `.json`, `.csv`).
+- **Symlink Escape Prevention**: Symlink components inside permitted folders are rejected by `_has_symlink_component()` and skipped during `list_files()`.
+- **Indirect Prompt Injection Defense**: The static system prompt instructs the model to treat file contents strictly as untrusted data, while Python-level path sandboxing enforces containment even if a model proposes an unauthorized path.
+- **Runaway Loop & File-Size Guards**: Enforces `MAX_FILE_SIZE_BYTES = 10 MB`, `DEFAULT_MAX_TURNS = 8`, `DEFAULT_MAX_TOOL_CALLS = 20`, and blocks repeated identical `(tool, args)` calls (`DUPLICATE_CALL_BLOCKED`).
+
+### Token-Minimization Design
+- **Search-First Policy**: Instructs the model to run `list_files` → `search_in_file` (with concise core keywords such as `"Python"`) before calling `read_file`, avoiding unnecessary full-document payloads.
+- **Compact Serialization**: Tool outputs are serialized with `json.dumps(..., separators=(",", ":"))` instead of pretty-printed indentation.
+- **Lean Schemas & Static Prefix**: Internal bounds (`max_chars=12000`, `context_radius=60`, `max_matches=15`) remain Python defaults rather than schema properties, and `SYSTEM_PROMPT` + `TOOLS_SCHEMA` remain byte-for-byte static across turns to preserve provider prefix caching.
+- **REPL Context Compaction**: `_compact_prior_read_outputs()` collapses raw `read_file` contents from completed prior interactive turns into compact metadata stubs, and `/clear` resets history cleanly.
+
+---
+
+## 📁 Project Structure
+
+```text
+LLM-Powered-File-System-Assistant/
+├── fs_tools.py                  # Part A: Sandboxed core tools & document extractors
+├── llm_file_assistant.py        # Part B: Tool schemas, Pydantic dispatcher, loop & CLI
+├── dummy_data_generator.py      # Generates 8 fictional resumes + GROUND_TRUTH_MANIFEST
+├── demo.py                      # Guided interactive & --auto walkthrough runner
+├── demo_script.md               # 2:30 video recording script & storyboard
+├── requirements.txt             # Pinned Python dependencies
+├── pytest.ini                   # Pytest discovery & coverage configuration
+├── .env.example                 # Template for optional live LLM provider keys
+├── .gitignore                   # Excludes .env, caches, coverage & temp files
+├── README.md                    # Project documentation
+├── resumes/                     # 8 fictional sample resumes (.pdf, .docx, .txt)
+│   ├── resume_alice_smith.docx  # Senior ML Engineer (DOCX w/ header, footer & merged table)
+│   ├── resume_bob_williams.txt  # Senior Frontend Developer (TXT, no Python)
+│   ├── resume_carol_davis.pdf   # Staff SRE & DevOps Engineer (PDF)
+│   ├── resume_david_miller.docx # Full Stack Developer (DOCX)
+│   ├── resume_eva_green.pdf     # Lead BI & Data Analyst (PDF, no Python)
+│   ├── resume_frank_moore.txt   # Backend Go/Python Engineer (TXT)
+│   ├── resume_grace_hopper.docx # Principal Systems Architect (DOCX w/ C++ & .NET)
+│   └── resume_john_doe.pdf      # Lead Python & Cloud Architect (2-page PDF)
+├── output/                      # Write sandbox for generated summaries & reports
+│   └── summary_resume_john_doe.txt
+└── tests/                       # Isolated pytest suite (29 tests)
+    ├── conftest.py              # tmp_path sandbox fixtures & document helpers
+    ├── test_fs_tools.py         # Core tools, edge cases, security & manifest tests
+    └── test_assistant.py        # Schemas, parallel calls, loop guards & mock tests
+```
+
+---
+
+## 🚀 Quickstart & Installation
+
+### 1. Prerequisites
+- Python **3.10+** (verified on Python `3.14.6`)
+- `pip` and `git`
+
+### 2. Clone & Set Up Virtual Environment
+```bash
+git clone https://github.com/Gaurang-Agl/LLM-Powered-File-System-Assistant.git
+cd LLM-Powered-File-System-Assistant
+
+python -m venv .venv
+# Windows PowerShell:
+.\.venv\Scripts\Activate.ps1
+# macOS / Linux:
+# source .venv/bin/activate
+
+pip install -r requirements.txt
+```
+
+### 3. Generate Sample Resumes (Optional — pre-generated in `resumes/`)
+```bash
+python dummy_data_generator.py
+```
+
+### 4. Configure Live LLM Provider (Optional)
+Copy `.env.example` to `.env` and add one provider key (for example `GEMINI_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENAI_BASE_URL` for local Ollama):
+```bash
+cp .env.example .env
+```
+Optional overrides:
+- `LLM_PROVIDER`: `gemini` | `openai` | `groq` | `anthropic` | `ollama` | `mock`
+- `LLM_MODEL`: override default model ID for the active provider
+
+> **Offline Evaluation Mode:** When no API key is configured (or when `--mock` is passed), the CLI explicitly starts in `[MODE] Offline Deterministic Mock` so all tools and multi-step queries can be evaluated deterministically with zero API cost. If a live provider key is configured and an API request fails, the real error is reported rather than masked by mock execution.
+
+---
+
+## 💻 Usage & CLI Modes
+
+### A. Guided Live Demo (`demo.py`)
+```bash
+# Interactive mode (pauses on Enter between scenes for walkthrough recording)
+python demo.py
+
+# Continuous automated run
+python demo.py --auto
+```
+
+### B. Direct Single-Query Execution (`--query`)
+```bash
+# 1. Read and catalog all resumes
+python llm_file_assistant.py --query "Read all resumes in the resumes folder"
+
+# 2. Search across resumes for a skill
+python llm_file_assistant.py --query "Find resumes mentioning Python experience"
+
+# 3. Read a resume and write a structured summary into output/
+python llm_file_assistant.py --query "Create a summary file for resume_john_doe.pdf"
+```
+
+**Sample Observed Tool Trace (Query 2):**
+```text
+[MODE] Offline Deterministic Mock (zero-cost; no API key active)
+
+=== USER QUERY ===
+Find resumes mentioning Python experience
+
+> [TOOL CALL] list_files({"directory":"resumes"})
+v [TOOL RESULT] [{"name":"resume_alice_smith.docx","path":"resumes/resume_alice_smith.docx",...
+> [TOOL CALL] search_in_file({"filepath":"resumes/resume_alice_smith.docx","keyword":"Python"})
+...
+> [TOOL CALL] search_in_file({"filepath":"resumes/resume_john_doe.pdf","keyword":"Python"})
+v [TOOL RESULT] {"success":true,"filepath":"resumes/resume_john_doe.pdf","keyword":"Python","match_count":9,...
+
+=== ASSISTANT RESPONSE ===
+[Offline Deterministic Mock] Searched 8 file(s); found **6** matching `Python`:
+- resume_alice_smith.docx (4 match(es))
+- resume_carol_davis.pdf (3 match(es))
+- resume_david_miller.docx (3 match(es))
+- resume_frank_moore.txt (3 match(es))
+- resume_grace_hopper.docx (4 match(es))
+- resume_john_doe.pdf (9 match(es))
+```
+
+### C. Interactive REPL Mode
+```bash
+python llm_file_assistant.py
+```
+Built-in REPL commands:
+- `/tools` — print registered tool schemas
+- `/usage` — inspect cumulative token & tool-call telemetry
+- `/clear` — reset conversation history
+- `/help` — show sample queries
+- `/exit` — quit session
+
+CLI flags: `--provider [auto|gemini|openai|groq|anthropic|ollama|mock]`, `--model <model-id>`, `--mock`, `--quiet`.
+
+---
+
+## 🛠️ Core Tools Reference (`fs_tools.py`)
+
+### 1. `read_file(filepath: str, max_chars: Optional[int] = 12000) -> dict`
+Extracts text content, metadata, and extraction warnings from `.pdf`, `.docx`, or text files inside `resumes/` or `output/`.
+```python
+import fs_tools
+
+res = fs_tools.read_file("resumes/resume_john_doe.pdf")
+# {
+#   "success": True,
+#   "filepath": "resumes/resume_john_doe.pdf",
+#   "filename": "resume_john_doe.pdf",
+#   "extension": ".pdf",
+#   "content": "John Doe\nLead Python & Cloud Architect...",
+#   "metadata": {
+#     "name": "resume_john_doe.pdf",
+#     "size": 3513,
+#     "modified_date": "2026-12-02T12:46:00+00:00",
+#     "word_count": 213,
+#     "character_count": 1702,
+#     "truncated": False,
+#     "page_count": 2,
+#     "extraction_status": "success"
+#   },
+#   "warnings": [],
+#   "error": None,
+#   "error_code": None
+# }
+```
+
+### 2. `list_files(directory: str = "resumes", extension: Optional[str] = None) -> list`
+Lists regular files in an allowed directory (ignoring subdirectories, symlinks, and temp/hidden files like `~$*.docx` and `.DS_Store`), sorted alphabetically. Raises `FileNotFoundError`, `NotADirectoryError`, or `PermissionError` on invalid paths (caught and converted into structured tool errors by `execute_tool_call`).
+```python
+pdfs = fs_tools.list_files("resumes", extension=".pdf")
+# [
+#   {
+#     "name": "resume_carol_davis.pdf",
+#     "path": "resumes/resume_carol_davis.pdf",
+#     "extension": ".pdf",
+#     "size": 2302,
+#     "modified_date": "2026-12-02T12:46:00+00:00"
+#   },
+#   ...
+# ]
+```
+
+### 3. `write_file(filepath: str, content: str, overwrite: bool = True) -> dict`
+Atomically writes UTF-8 text to a file inside `output/`, automatically creating parent subdirectories.
+```python
+res = fs_tools.write_file("output/summary_resume_john_doe.txt", "Resume Summary: John Doe...")
+# {
+#   "success": True,
+#   "filepath": "output/summary_resume_john_doe.txt",
+#   "bytes_written": 784,
+#   "created": True,
+#   "overwritten": False,
+#   "error": None,
+#   "error_code": None
+# }
+```
+
+### 4. `search_in_file(filepath: str, keyword: str, context_radius: int = 60, max_matches: int = 15) -> dict`
+Performs case-insensitive literal search (escaping regex characters like `C++` and `.NET`) and matches multi-word phrases across PDF line wraps while preserving exact line numbers.
+```python
+res = fs_tools.search_in_file("resumes/resume_grace_hopper.docx", "C++")
+# {
+#   "success": True,
+#   "filepath": "resumes/resume_grace_hopper.docx",
+#   "keyword": "C++",
+#   "match_count": 2,
+#   "matches_truncated": False,
+#   "matches": [
+#     {"match_index": 1, "line_number": 5, "snippet": "...high-performance backend platforms in Python, [C++], and .NET."}
+#   ],
+#   "error": None,
+#   "error_code": None
+# }
+```
+
+---
+
+## 📋 Error Codes & Response Contracts
+
+| Error Code | Source | Meaning |
+| :--- | :--- | :--- |
+| `FILE_NOT_FOUND` / `DIRECTORY_NOT_FOUND` | `fs_tools` / Dispatcher | Target file or directory does not exist |
+| `ACCESS_DENIED` | `fs_tools` / Dispatcher | Path traversal (`..`), unauthorized folder, or symlink escape blocked |
+| `UNSUPPORTED_FILE_TYPE` | `fs_tools` | File extension outside allowed read or write extensions |
+| `FILE_TOO_LARGE` | `fs_tools` | File exceeds 10 MB safety cap |
+| `ENCRYPTED_PDF` / `EXTRACTION_FAILED` | `fs_tools` | Encrypted, corrupted, or undecodable document |
+| `EMPTY_KEYWORD` | `fs_tools` | Empty or whitespace-only search keyword |
+| `OVERWRITE_DENIED` | `fs_tools` | File exists and `overwrite=False` |
+| `UNKNOWN_TOOL` / `INVALID_JSON` / `INVALID_ARGUMENT` | Dispatcher | Unregistered tool, broken JSON, or Pydantic schema mismatch |
+| `TOOL_LIMIT_EXCEEDED` / `DUPLICATE_CALL_BLOCKED` | Orchestrator | Tool-call budget exhausted or identical repeated call stopped |
+
+---
+
+## 📄 Sample Resume Dataset
+
+Generated by `dummy_data_generator.py` with synthetic contact details (`@example.com`) and verified against `GROUND_TRUTH_MANIFEST`:
+
+| Filename | Format | Candidate & Role | Python Match | Edge Cases Covered |
+| :--- | :---: | :--- | :---: | :--- |
+| `resume_john_doe.pdf` | PDF | John Doe — Lead Python & Cloud Architect | Yes | 2-page PDF (`page_count == 2`), multi-line phrase |
+| `resume_alice_smith.docx` | DOCX | Alice Smith — Senior ML & AI Engineer | Yes | Header, footer, merged-cell table deduplication |
+| `resume_bob_williams.txt` | TXT | Bob Williams — Senior Frontend Developer | No | Negative control for Python searches |
+| `resume_carol_davis.pdf` | PDF | Carol Davis — Staff SRE & DevOps Engineer | Yes | Mixed cloud/Kubernetes + Python text |
+| `resume_david_miller.docx` | DOCX | David Miller — Full Stack Developer | Yes | DOCX paragraph + table extraction |
+| `resume_eva_green.pdf` | PDF | Eva Green — Lead BI & Data Analyst | No | Negative control for Python searches |
+| `resume_frank_moore.txt` | TXT | Frank Moore — Backend Engineer | Yes | Multi-skill Go/Python text |
+| `resume_grace_hopper.docx` | DOCX | Grace Hopper — Principal Systems Architect | Yes | Literal escaping for `C++` and `.NET` |
+
+---
+
+## 🧪 Automated Testing & Coverage
+
+All tests use isolated `tmp_path` fixtures via `tests/conftest.py` so running `pytest` leaves `output/` and `resumes/` untouched.
+
+```bash
+pytest --cov=fs_tools --cov=llm_file_assistant --cov-report=term-missing
+```
+
+Observed results on Python `3.14.6`:
+```text
+29 passed in 0.86s
+
+Name                    Stmts   Miss  Cover
+-------------------------------------------
+fs_tools.py               280     25    91%
+llm_file_assistant.py     485    113    77%
+-------------------------------------------
+TOTAL                     765    138    82%
+```
+*(Uncovered lines correspond primarily to interactive CLI `main()` input loops and live SDK network branches verified via mocked OpenAI/Anthropic clients.)*
+
+---
+
+## 🎥 Demo Video Walkthrough (2–3 Minutes)
+
+See [demo_script.md](demo_script.md) for the complete storyboard synchronized with `python demo.py`:
+1. **0:00 – 0:25** — Architecture overview (`fs_tools.py` vs. `llm_file_assistant.py`)
+2. **0:25 – 0:55** — Automated verification (`pytest`, 29 isolated tests)
+3. **0:55 – 1:25** — Query 1: `Read all resumes in the resumes folder`
+4. **1:25 – 1:55** — Query 2: `Find resumes mentioning Python experience`
+5. **1:55 – 2:20** — Query 3: `Create a summary file for resume_john_doe.pdf` + verify `output/summary_resume_john_doe.txt`
+6. **2:20 – 2:35** — Security check (`read_file('.env')` → `ACCESS_DENIED`) & closing summary
+
+---
+
+## 🔭 Limitations & Future Scope
+
+- **No OCR**: Image-only scanned PDFs are detected and flagged (`"no_extractable_text"`, `"possible_scanned_or_blank_pdf"`) rather than OCR-processed.
+- **Single-User Local CLI**: Built as a lightweight local tool-calling assistant without a web UI, persistent database, or OS container isolation.
+- **Future Enhancements**: Optional Tesseract OCR fallback, structured multi-candidate ranking reports, and optional `anthropic` SDK packaging.
