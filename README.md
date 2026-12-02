@@ -27,8 +27,8 @@ A modular, sandboxed Python assistant that pairs LLM function calling (`llm_file
 
 | Component | Weight | Required Scope | Implementation & Verification |
 |---|---:|---|---|
-| **Part A (`fs_tools.py`)** | 60% | `read_file`, `list_files`, `write_file`, `search_in_file` (PDF/DOCX/TXT, metadata, directory creation, case-insensitive context search, graceful errors) | Strategy extractors (`pypdf`, `python-docx`, UTF-8/CP1252/Latin-1 cascade + binary guard), atomic `os.replace()` writes, literal `re.escape()` cross-line search; verified by 26 unit/security tests (`91%` coverage). |
-| **Part B (`llm_file_assistant.py`)** | 40% | LLM integration, dynamic tool selection, end-to-end execution of the 3 benchmark queries | Strict Pydantic (`extra="forbid"`) dispatcher, multi-turn `tool_call_id` loop (`max_turns=8`, `max_tool_calls=20`), OpenAI-compat + Anthropic adapters, deterministic `--mock` mode; verified by 26 tests (`85%` coverage). |
+| **Part A (`fs_tools.py`)** | 60% | `read_file`, `list_files`, `write_file`, `search_in_file` (PDF/DOCX/TXT, metadata, directory creation, case-insensitive context search, graceful errors) | Strategy extractors (`pypdf`, `python-docx`, UTF-8/CP1252/Latin-1 cascade + binary guard), atomic `os.replace()` writes, literal `re.escape()` cross-line search; verified by 28 unit/security tests (`90%` coverage). |
+| **Part B (`llm_file_assistant.py`)** | 40% | LLM integration, dynamic tool selection, end-to-end execution of the 3 benchmark queries | Strict Pydantic (`extra="forbid"`) dispatcher, multi-turn `tool_call_id` loop (`max_turns=8`, `max_tool_calls=20`), OpenAI-compat + Anthropic adapters, deterministic `--mock` mode; verified by 31 tests (`85%` coverage). |
 | **Deliverables** | Required | Source docs, `requirements.txt`, 5–10 dummy resumes, `README.md` | Documented modules, dependency spec (`pip check` clean), 8 synthetic resumes + `GROUND_TRUTH_MANIFEST`, guided `demo.py`. |
 
 ---
@@ -61,7 +61,7 @@ flowchart LR
 | **v1.0** | Initial Baseline | Built `fs_tools.py`, `llm_file_assistant.py`, `dummy_data_generator.py`, and 20 initial tests; identified gaps in broad `PROJECT_ROOT` containment, non-atomic writes, line-by-line search, and fixed `[:4]` mock slices. |
 | **v2.0** | Sandboxing & Parsing | Split `READ_ROOTS`/`WRITE_ROOTS` + symlink blocks; added atomic `os.replace()` writes, Strategy PDF/DOCX/TXT extractors, `re.escape()` cross-line search, Pydantic `extra="forbid"` dispatcher, compact JSON, `demo.py`, and 29 `tmp_path`-isolated tests. |
 | **v3.0** | Safety & Accuracy | Made `overwrite=False` default (`OVERWRITE_DENIED`), validated positive limits (`max_chars`, `max_matches`), preserved DOCX paragraph/table order + first/even headers/footers, replaced mock defaults with honest clarification, added canonical duplicate detection and 40 tests. |
-| **v4.0** *(Latest)* | Hardening & Token Minimization | Separated resume vs. output read extensions, rejected binary `.txt` payloads, added user-intent `overwrite` gating, mapped `NOT_A_DIRECTORY`, added `_slim_tool_payload_for_llm()` + 5-snippet LLM cap (`4,999` vs. `9,791` bytes), fixed REPL `EOFError`, `OPENAI_BASE_URL` isolation, Anthropic JSON replay, and Mock edge cases (**52 tests**, **87%** coverage). |
+| **v4.0** *(Latest)* | Hardening & Token Minimization | Separated resume vs. output read extensions, rejected binary `.txt` payloads, added user-intent `overwrite` gating, mapped `NOT_A_DIRECTORY` & OS `FILE_READ_ERROR`/`ACCESS_DENIED`, added `_slim_tool_payload_for_llm()` + 5-snippet LLM cap (`4,999` vs. `9,791` bytes), REPL history rollback on API errors, DOCX/single-file Mock & CLI fixes (**59 tests**, **87%** coverage). |
 
 ---
 
@@ -124,7 +124,7 @@ Eight synthetic resumes (`@example.com`) generated via `dummy_data_generator.py`
 ```bash
 pytest --cov=fs_tools --cov=llm_file_assistant --cov-report=term-missing
 ```
-**Verified Offline Result (Python 3.14.6):** **52 passed** (`fs_tools.py` **91%**, `llm_file_assistant.py` **85%**, **87%** overall) using isolated `tmp_path` fixtures with zero changes to real `output/` or `resumes/`. Live API smoke testing requires setting one provider key in `.env`.
+**Verified Offline Result (Python 3.14.6):** **59 passed** (`fs_tools.py` **90%**, `llm_file_assistant.py` **85%**, **87%** overall) using isolated `tmp_path` fixtures with zero changes to real `output/` or `resumes/`. Live API smoke testing requires setting one provider key in `.env`.
 
 ---
 
@@ -143,7 +143,7 @@ LLM-Powered-File-System-Assistant/
 ├── resumes/                     # 8 synthetic resumes (.pdf, .docx, .txt)
 ├── output/
 │   └── sample_summary_john_doe.txt
-└── tests/                       # Isolated unit, security & orchestration tests (52 tests)
+└── tests/                       # Isolated unit, security & orchestration tests (59 tests)
 ```
 
 **Known Limitations:** Image-only scanned PDFs are detected and flagged (`possible_scanned_or_blank_pdf`) without OCR; search is literal/case-insensitive rather than semantic; and sandboxing is application-level path containment for a single-user local CLI rather than OS container isolation.

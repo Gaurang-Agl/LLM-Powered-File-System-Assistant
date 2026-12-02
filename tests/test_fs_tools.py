@@ -11,7 +11,6 @@ import io
 import os
 import struct
 import zlib
-from pathlib import Path
 
 import pytest
 from docx import Document
@@ -489,3 +488,69 @@ def test_resumes_vs_output_read_extensions_policy(isolated_sandbox):
     res_ok = fs_tools.read_file("output/report.json")
     assert res_ok["success"] is True
     assert '"status": "ok"' in res_ok["content"]
+
+
+def test_read_file_handles_os_read_and_permission_errors(isolated_sandbox, monkeypatch):
+    from pathlib import Path
+
+    _, resumes_dir, _ = isolated_sandbox
+    sample = resumes_dir / "locked.txt"
+    sample.write_text("Hello", encoding="utf-8")
+
+    orig_read_bytes = Path.read_bytes
+
+    def _perm_fail(self):
+        if self.name == "locked.txt":
+            raise PermissionError("File locked by another process")
+        return orig_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", _perm_fail)
+    perm_res = fs_tools.read_file("resumes/locked.txt")
+    assert perm_res["success"] is False
+    assert perm_res["error_code"] == "ACCESS_DENIED"
+
+    def _io_fail(self):
+        if self.name == "locked.txt":
+            raise OSError("Simulated disk I/O error")
+        return orig_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", _io_fail)
+    io_res = fs_tools.read_file("resumes/locked.txt")
+    assert io_res["success"] is False
+    assert io_res["error_code"] == "FILE_READ_ERROR"
+
+    orig_stat = Path.stat
+
+    def _stat_perm_fail(self, *args, **kwargs):
+        if self.name == "locked.txt":
+            raise PermissionError("Stat permission denied")
+        return orig_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", _stat_perm_fail)
+    stat_perm_res = fs_tools.read_file("resumes/locked.txt")
+    assert stat_perm_res["success"] is False
+    assert stat_perm_res["error_code"] == "ACCESS_DENIED"
+
+    def _stat_fail(self, *args, **kwargs):
+        if self.name == "locked.txt":
+            raise OSError("Simulated stat failure")
+        return orig_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", _stat_fail)
+    stat_res = fs_tools.read_file("resumes/locked.txt")
+    assert stat_res["success"] is False
+    assert stat_res["error_code"] == "FILE_READ_ERROR"
+
+
+def test_search_cr_line_numbers_and_list_files_invalid_extension(isolated_sandbox):
+    _, resumes_dir, _ = isolated_sandbox
+    cr_file = resumes_dir / "mac_cr.txt"
+    cr_file.write_bytes(b"Line1\rLine2 Python\rLine3")
+
+    res = fs_tools.search_in_file("resumes/mac_cr.txt", "Python")
+    assert res["success"] is True
+    assert res["match_count"] == 1
+    assert res["matches"][0]["line_number"] == 2
+
+    with pytest.raises(ValueError, match="extension must be a string"):
+        fs_tools.list_files("resumes", extension=123)  # type: ignore[arg-type]

@@ -21,7 +21,6 @@ from types import SimpleNamespace
 import pytest
 
 import dummy_data_generator
-import fs_tools
 from llm_file_assistant import (
     SYSTEM_PROMPT,
     TOOL_DISPATCHER,
@@ -355,7 +354,13 @@ def test_gemini_default_request_omits_reasoning_effort_and_handles_tools(isolate
     fake_client = _FakeOpenAIClient(
         [
             _mock_openai_response(
-                tool_calls=[{"id": "g1", "name": "search_in_file", "arguments": '{"filepath":"resumes/a.txt","keyword":"Python"}'}]
+                tool_calls=[
+                    {
+                        "id": "g1",
+                        "name": "search_in_file",
+                        "arguments": '{"filepath":"resumes/a.txt","keyword":"Python"}',
+                    }
+                ]
             ),
             _mock_openai_response(content="Found Python in resumes/a.txt."),
         ]
@@ -687,3 +692,106 @@ def test_empty_provider_choices_and_budget_exhaustion_stop(isolated_sandbox):
     ans = assistant_budget.process_query("Check files", max_iterations=8, max_tool_calls=1)
     assert "tool execution budget (1) reached" in ans.lower()
     assert len(budget_client.calls) == 2
+
+
+def test_repl_history_rolls_back_on_api_failure(isolated_sandbox):
+    fake_client = _FakeOpenAIClient(
+        [
+            RuntimeError("503 Service Unavailable"),
+            _mock_openai_response(content="Recovered after retry."),
+        ]
+    )
+    assistant = LLMFileAssistant(provider="openai", verbose=False, client=fake_client)
+    with pytest.raises(RuntimeError, match="503 Service Unavailable"):
+        assistant.process_query("Read all resumes")
+
+    assert len(assistant.messages) == 1
+    assert assistant.messages[0]["role"] == "system"
+
+    ok = assistant.process_query("Hello")
+    assert ok == "Recovered after retry."
+    assert [m["role"] for m in assistant.messages] == ["system", "user", "assistant"]
+
+
+def test_openai_tool_call_argument_normalization_and_validation(isolated_sandbox):
+    _, resumes_dir, _ = isolated_sandbox
+    (resumes_dir / "a.txt").write_text("Alice Python", encoding="utf-8")
+
+    fake_client = _FakeOpenAIClient(
+        [
+            _mock_openai_response(
+                tool_calls=[
+                    {"id": "", "name": "list_files", "arguments": None},
+                    {"id": "c2", "name": "read_file", "arguments": {"filepath": "resumes/a.txt"}},
+                ]
+            ),
+            _mock_openai_response(content="Normalized calls succeeded."),
+        ]
+    )
+    assistant = LLMFileAssistant(provider="openai", verbose=False, client=fake_client)
+    ans = assistant.process_query("List and read")
+    assert "Normalized calls succeeded" in ans
+
+    assistant_msg = next(m for m in assistant.messages if m.get("tool_calls"))
+    assert assistant_msg["tool_calls"][0]["id"] == "call_1"
+    assert assistant_msg["tool_calls"][0]["function"]["arguments"] == "{}"
+    assert isinstance(assistant_msg["tool_calls"][1]["function"]["arguments"], str)
+
+    with pytest.raises(ValueError, match="Unsupported provider"):
+        LLMFileAssistant(provider="nonexistent", verbose=False)
+    with pytest.raises(ValueError, match="max_iterations"):
+        assistant.process_query("Hello", max_iterations=0)
+
+
+def test_canonical_duplicate_blocks_default_arg_equivalents(isolated_sandbox):
+    _, resumes_dir, _ = isolated_sandbox
+    (resumes_dir / "a.txt").write_text("A", encoding="utf-8")
+
+    fake_client = _FakeOpenAIClient(
+        [
+            _mock_openai_response(tool_calls=[{"id": "l1", "name": "list_files", "arguments": "{}"}]),
+            _mock_openai_response(
+                tool_calls=[
+                    {"id": "l2", "name": "list_files", "arguments": '{"directory":"resumes","extension":""}'}
+                ]
+            ),
+            _mock_openai_response(content="Done."),
+        ]
+    )
+    assistant = LLMFileAssistant(provider="openai", verbose=False, client=fake_client)
+    assistant.process_query("List resumes")
+    tool_msgs = [m for m in assistant.messages if m["role"] == "tool"]
+    assert json.loads(tool_msgs[1]["content"])["error_code"] == "DUPLICATE_CALL_BLOCKED"
+
+
+def test_mock_docx_summary_skills_highlights_and_single_file_search(isolated_sandbox):
+    repo_resumes = Path(__file__).resolve().parent.parent / "resumes"
+    _, resumes_dir, output_dir = isolated_sandbox
+    shutil.copy2(repo_resumes / "resume_alice_smith.docx", resumes_dir / "resume_alice_smith.docx")
+    shutil.copy2(repo_resumes / "resume_grace_hopper.docx", resumes_dir / "resume_grace_hopper.docx")
+
+    assistant = LLMFileAssistant(force_mock=True, verbose=False)
+    sum_ans = assistant.process_query("Create a summary file for resume_alice_smith.docx")
+    assert "output/summary_resume_alice_smith.txt" in sum_ans
+    summary_text = (output_dir / "summary_resume_alice_smith.txt").read_text(encoding="utf-8")
+    assert "Category | Technologies" not in summary_text
+    assert "Python, PyTorch, TensorFlow, Pandas" in summary_text
+    assert "Trained and fine-tuned Transformer-based LLMs" in summary_text
+
+    single_search = assistant.process_query("Search for C++ in resume_grace_hopper.docx")
+    assert "Searched 1 file(s); found **1** matching `C++`" in single_search
+    assert "3 match(es)" in single_search
+
+    read_out = assistant.process_query("Read all files in output")
+    assert "summary_resume_alice_smith.txt" in read_out
+
+
+def test_cli_rejects_empty_query_flag(isolated_sandbox, monkeypatch, capsys):
+    import sys
+    import llm_file_assistant
+
+    monkeypatch.setattr(sys, "argv", ["llm_file_assistant.py", "--mock", "--query", "   "])
+    with pytest.raises(SystemExit) as exc_info:
+        llm_file_assistant.main()
+    assert exc_info.value.code == 1
+    assert "Query cannot be empty" in capsys.readouterr().out

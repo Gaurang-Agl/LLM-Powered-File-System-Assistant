@@ -149,7 +149,17 @@ def _error_payload(
 
 def _extract_txt(path: Path) -> Tuple[str, Dict[str, Any], List[str]]:
     """Extracts plain text using strict UTF-8/BOM first, then CP1252 and Latin-1 fallbacks."""
-    raw_bytes = path.read_bytes()
+    try:
+        raw_bytes = path.read_bytes()
+    except PermissionError as perm_err:
+        raise ExtractionError(
+            "ACCESS_DENIED", f"Permission denied reading text file '{path.name}': {perm_err}"
+        ) from perm_err
+    except OSError as txt_err:
+        raise ExtractionError(
+            "FILE_READ_ERROR", f"Failed to read text file '{path.name}': {txt_err}"
+        ) from txt_err
+
     warnings: List[str] = []
 
     if raw_bytes:
@@ -168,7 +178,7 @@ def _extract_txt(path: Path) -> Tuple[str, Dict[str, Any], List[str]]:
 
     for enc in encoding_order:
         try:
-            text = raw_bytes.decode(enc).replace("\r\n", "\n")
+            text = raw_bytes.decode(enc).replace("\r\n", "\n").replace("\r", "\n")
             if enc in ("cp1252", "latin-1"):
                 warnings.append(f"encoding_fallback:{enc}")
             status = "empty" if not text.strip() else "success"
@@ -196,14 +206,14 @@ def _extract_pdf(path: Path) -> Tuple[str, Dict[str, Any], List[str]]:
             except ExtractionError:
                 raise
             except Exception as enc_err:
-                raise ExtractionError("ENCRYPTED_PDF", f"PDF '{path.name}' is encrypted: {enc_err}")
+                raise ExtractionError("ENCRYPTED_PDF", f"PDF '{path.name}' is encrypted: {enc_err}") from enc_err
 
         page_count = len(reader.pages)
         pages_text: List[str] = []
         empty_pages = 0
 
         for page in reader.pages:
-            page_content = (page.extract_text() or "").replace("\r\n", "\n").strip()
+            page_content = (page.extract_text() or "").replace("\r\n", "\n").replace("\r", "\n").strip()
             if not page_content:
                 empty_pages += 1
             pages_text.append(page_content)
@@ -231,7 +241,7 @@ def _extract_pdf(path: Path) -> Tuple[str, Dict[str, Any], List[str]]:
     except ExtractionError:
         raise
     except Exception as pdf_err:
-        raise ExtractionError("EXTRACTION_FAILED", f"Failed to extract PDF '{path.name}': {pdf_err}")
+        raise ExtractionError("EXTRACTION_FAILED", f"Failed to extract PDF '{path.name}': {pdf_err}") from pdf_err
 
 
 def _extract_docx_tables(tables: Iterable[Any]) -> List[str]:
@@ -327,7 +337,7 @@ def _extract_docx(path: Path) -> Tuple[str, Dict[str, Any], List[str]]:
     except ExtractionError:
         raise
     except Exception as docx_err:
-        raise ExtractionError("EXTRACTION_FAILED", f"Failed to extract DOCX '{path.name}': {docx_err}")
+        raise ExtractionError("EXTRACTION_FAILED", f"Failed to extract DOCX '{path.name}': {docx_err}") from docx_err
 
 
 _EXTRACTORS: Dict[str, Callable[[Path], Tuple[str, Dict[str, Any], List[str]]]] = {
@@ -369,24 +379,32 @@ def read_file(filepath: str, max_chars: Optional[int] = DEFAULT_MAX_CHARS) -> Di
     except PermissionError as perm_err:
         return _error_payload(filepath, "ACCESS_DENIED", str(perm_err), content="", metadata={}, warnings=[])
 
-    if not target.exists():
-        return _error_payload(
-            filepath,
-            "FILE_NOT_FOUND",
-            f"File not found: '{filepath}'",
-            content="",
-            metadata={},
-            warnings=[],
-        )
+    try:
+        exists = target.exists()
+        if not exists:
+            return _error_payload(
+                filepath,
+                "FILE_NOT_FOUND",
+                f"File not found: '{filepath}'",
+                content="",
+                metadata={},
+                warnings=[],
+            )
 
-    if not target.is_file():
+        if not target.is_file():
+            return _error_payload(
+                filepath,
+                "INVALID_PATH",
+                f"Target path is a directory, not a file: '{filepath}'",
+                content="",
+                metadata={},
+                warnings=[],
+            )
+    except PermissionError as perm_err:
+        return _error_payload(filepath, "ACCESS_DENIED", str(perm_err), content="", metadata={}, warnings=[])
+    except OSError as os_err:
         return _error_payload(
-            filepath,
-            "INVALID_PATH",
-            f"Target path is a directory, not a file: '{filepath}'",
-            content="",
-            metadata={},
-            warnings=[],
+            filepath, "FILE_READ_ERROR", f"Failed to inspect file: {os_err}", content="", metadata={}, warnings=[]
         )
 
     ext = target.suffix.lower()
@@ -403,7 +421,14 @@ def read_file(filepath: str, max_chars: Optional[int] = DEFAULT_MAX_CHARS) -> Di
             warnings=[],
         )
 
-    stat = target.stat()
+    try:
+        stat = target.stat()
+    except PermissionError as perm_err:
+        return _error_payload(filepath, "ACCESS_DENIED", str(perm_err), content="", metadata={}, warnings=[])
+    except OSError as os_err:
+        return _error_payload(
+            filepath, "FILE_READ_ERROR", f"Failed to stat file: {os_err}", content="", metadata={}, warnings=[]
+        )
     if stat.st_size > MAX_FILE_SIZE_BYTES:
         return _error_payload(
             filepath,
@@ -478,10 +503,13 @@ def list_files(directory: str = "resumes", extension: Optional[str] = None) -> L
         raise NotADirectoryError(f"Path is not a directory: '{directory}'")
 
     filter_ext: Optional[str] = None
-    if extension is not None and extension.strip():
-        filter_ext = extension.strip().lower()
-        if not filter_ext.startswith("."):
-            filter_ext = f".{filter_ext}"
+    if extension is not None:
+        if not isinstance(extension, str):
+            raise ValueError("extension must be a string or None.")
+        if extension.strip():
+            filter_ext = extension.strip().lower()
+            if not filter_ext.startswith("."):
+                filter_ext = f".{filter_ext}"
 
     results: List[Dict[str, Any]] = []
     for item in sorted(target_dir.iterdir(), key=lambda p: p.name.lower()):

@@ -260,11 +260,21 @@ def _canonical_tool_signature(tool_name: str, arguments: str | Dict[str, Any]) -
     for k, v in parsed.items():
         if k in ("filepath", "directory") and isinstance(v, str):
             normalized[k] = _normalize_path_arg(v)
-        elif k == "extension" and isinstance(v, str):
-            ext = v.strip().lower()
-            normalized[k] = ext if not ext or ext.startswith(".") else f".{ext}"
+        elif k == "extension":
+            if v is None or (isinstance(v, str) and not v.strip()):
+                continue
+            if isinstance(v, str):
+                ext = v.strip().lower()
+                normalized[k] = ext if ext.startswith(".") else f".{ext}"
+            else:
+                normalized[k] = v
         else:
             normalized[k] = v
+
+    if tool_name == "list_files":
+        normalized.setdefault("directory", "resumes")
+    elif tool_name == "write_file":
+        normalized.setdefault("overwrite", False)
 
     return f"{tool_name}:{json.dumps(normalized, sort_keys=True, separators=(',', ':'), ensure_ascii=False)}"
 
@@ -457,6 +467,7 @@ class DeterministicMockEngine:
         self._active_mode: Optional[str] = None
         self._search_keyword: Optional[str] = None
         self._target_file: Optional[str] = None
+        self._target_dir: str = "resumes"
         self._allow_overwrite: bool = False
         self._deferred_files: List[str] = []
 
@@ -504,7 +515,13 @@ class DeterministicMockEngine:
         # Preserve technical tokens like C++, .NET, Node.js while stripping trailing sentence '.'
         tokens = re.findall(r"[A-Za-z0-9.+#_-]+", query)
         candidates = [t.strip(",?!:;()\"'").rstrip(".") for t in tokens]
-        filtered = [t for t in candidates if t and t.lower() not in cls._KEYWORD_STOPWORDS]
+        filtered = [
+            t
+            for t in candidates
+            if t
+            and t.lower() not in cls._KEYWORD_STOPWORDS
+            and not re.search(r"\.(?:pdf|docx|txt|md|json|csv|log)$", t, re.IGNORECASE)
+        ]
         return filtered[-1] if filtered else None
 
     @staticmethod
@@ -539,11 +556,16 @@ class DeterministicMockEngine:
         skills_line = "Not explicitly listed"
         for idx, line in enumerate(lines):
             if "skills" in line.lower() and idx + 1 < len(lines):
-                candidate_skills = lines[idx + 1]
-                if "Primary Stack" in candidate_skills and idx + 2 < len(lines):
-                    skills_line = "; ".join(lines[idx + 1 : idx + 3])
+                lookahead = lines[idx + 1 : idx + 4]
+                stack_rows = [
+                    row for row in lookahead if row.startswith(("Primary Stack", "Tools & Infrastructure"))
+                ]
+                if stack_rows:
+                    skills_line = "; ".join(
+                        row.split("|", 1)[1].strip() if "|" in row else row for row in stack_rows
+                    )
                 else:
-                    skills_line = candidate_skills
+                    skills_line = lines[idx + 1]
                 break
 
         highlights = [
@@ -552,7 +574,40 @@ class DeterministicMockEngine:
             if line.startswith(("-", "•", "*")) and len(line) > 8
         ][:4]
         if not highlights:
-            highlights = [line for line in lines[2:6]]
+            # DOCX List Bullet paragraphs omit '-' prefixes; extract experience bullets cleanly
+            in_experience = False
+            exp_highlights: List[str] = []
+            for line in lines:
+                low = line.lower()
+                if low in ("work experience", "professional experience"):
+                    in_experience = True
+                    continue
+                if in_experience:
+                    if low.startswith(("education", "certifications", "confidential candidate profile")):
+                        break
+                    if re.search(r"\(\d{4}\s*-\s*(?:\d{4}|present)\)$", low):
+                        continue
+                    if len(line) > 12:
+                        exp_highlights.append(line)
+            highlights = exp_highlights[:4]
+        if not highlights:
+            if not content.strip():
+                highlights = ["No extractable text found (possible scanned or blank document)."]
+            else:
+                skip_prefixes = ("email:", "phone:", "location:", "portfolio:", "category |")
+                skip_exact = {
+                    "professional summary",
+                    "technical expertise grid",
+                    "verified technical skills matrix",
+                    "core technical skills",
+                    "work experience",
+                    "professional experience",
+                }
+                highlights = [
+                    line
+                    for line in lines[2:]
+                    if line.lower() not in skip_exact and not line.lower().startswith(skip_prefixes)
+                ][:4]
 
         summary_lines = [
             f"Resume Summary: {candidate_name}",
@@ -635,6 +690,20 @@ class DeterministicMockEngine:
                     }
                 self._active_mode = "search"
                 self._search_keyword = keyword
+                target_file = self._extract_target_file(query)
+                if target_file and not re.search(r"\b(all|resumes|every)\b", q_lower):
+                    return {
+                        "tool_calls": [
+                            {
+                                "id": "mock_search_single",
+                                "type": "function",
+                                "function": {
+                                    "name": "search_in_file",
+                                    "arguments": _compact_json({"filepath": target_file, "keyword": keyword}),
+                                },
+                            }
+                        ]
+                    }
                 return {
                     "tool_calls": [
                         {
@@ -667,6 +736,12 @@ class DeterministicMockEngine:
                     }
                 if re.search(r"\b(all|resumes|every)\b", q_lower):
                     self._active_mode = "read_all"
+                    target_dir = (
+                        "output"
+                        if re.search(r"\boutput\b", q_lower) and not re.search(r"\bresumes?\b", q_lower)
+                        else "resumes"
+                    )
+                    self._target_dir = target_dir
                     return {
                         "tool_calls": [
                             {
@@ -674,7 +749,7 @@ class DeterministicMockEngine:
                                 "type": "function",
                                 "function": {
                                     "name": "list_files",
-                                    "arguments": _compact_json({"directory": "resumes"}),
+                                    "arguments": _compact_json({"directory": target_dir}),
                                 },
                             }
                         ]
@@ -766,22 +841,26 @@ class DeterministicMockEngine:
                     )
                 }
 
-        if self._active_mode == "read_one":
-            if isinstance(latest_data, dict) and latest_data.get("success") and "content" in latest_data:
-                meta = latest_data.get("metadata", {})
-                filepath = latest_data.get("filepath", self._target_file or "unknown")
-                name, role = self._extract_candidate_identity(latest_data["content"], Path(filepath).name)
-                role_text = f" — {role}" if role and role != "N/A" else ""
-                pages = f", {meta['page_count']} page(s)" if meta.get("page_count") else ""
-                warn_list = latest_data.get("warnings") or []
-                warn_text = f" [warnings: {', '.join(warn_list)}]" if warn_list else ""
-                return {
-                    "content": (
-                        f"[Offline Deterministic Mock] Read **{name}**{role_text} "
-                        f"(`{filepath}`, {meta.get('size', 0)} bytes, {meta.get('word_count', 0)} words{pages})"
-                        f"{warn_text}."
-                    )
-                }
+        if (
+            self._active_mode == "read_one"
+            and isinstance(latest_data, dict)
+            and latest_data.get("success")
+            and "content" in latest_data
+        ):
+            meta = latest_data.get("metadata", {})
+            filepath = latest_data.get("filepath", self._target_file or "unknown")
+            name, role = self._extract_candidate_identity(latest_data["content"], Path(filepath).name)
+            role_text = f" — {role}" if role and role != "N/A" else ""
+            pages = f", {meta['page_count']} page(s)" if meta.get("page_count") else ""
+            warn_list = latest_data.get("warnings") or []
+            warn_text = f" [warnings: {', '.join(warn_list)}]" if warn_list else ""
+            return {
+                "content": (
+                    f"[Offline Deterministic Mock] Read **{name}**{role_text} "
+                    f"(`{filepath}`, {meta.get('size', 0)} bytes, {meta.get('word_count', 0)} words{pages})"
+                    f"{warn_text}."
+                )
+            }
 
         if self._active_mode == "search":
             if isinstance(latest_data, list):
@@ -858,9 +937,10 @@ class DeterministicMockEngine:
             return {"content": "\n\n".join(parts)}
 
         if self._active_mode == "read_all":
+            target_dir = self._target_dir or "resumes"
             if isinstance(latest_data, list):
                 if not latest_data:
-                    return {"content": "[Offline Deterministic Mock] No files found in `resumes/`."}
+                    return {"content": f"[Offline Deterministic Mock] No files found in `{target_dir}/`."}
                 selected = latest_data[:MAX_FILES_PER_REQUEST]
                 self._deferred_files = [item["path"] for item in latest_data[MAX_FILES_PER_REQUEST:]]
                 return {
@@ -903,8 +983,12 @@ class DeterministicMockEngine:
                         f"- **{name}**{role_text} (`{filepath}`, {ext_label}, "
                         f"{meta.get('size', 0)} bytes, {meta.get('word_count', 0)} words{pages}){warn_text}"
                     )
-            body = f"[Offline Deterministic Mock] Read **{len(summaries)}** resume(s) in `resumes/`:\n\n" + "\n".join(
-                summaries
+            body = (
+                f"[Offline Deterministic Mock] Read **{len(summaries)}** file(s) in `{target_dir}/`:\n\n"
+                + "\n".join(summaries)
+                if target_dir != "resumes"
+                else f"[Offline Deterministic Mock] Read **{len(summaries)}** resume(s) in `resumes/`:\n\n"
+                + "\n".join(summaries)
             )
             if skipped:
                 body += f"\n\nSkipped **{len(skipped)}** unreadable/unsupported file(s):\n" + "\n".join(skipped)
@@ -999,14 +1083,14 @@ class LLMFileAssistant:
             return "mock", None, None, "deterministic-mock"
 
         env_provider = os.getenv("LLM_PROVIDER", "").strip().lower()
-        chosen = provider.lower() if provider != "auto" else (env_provider or "auto")
+        chosen = provider.lower().strip() if provider != "auto" else (env_provider or "auto")
 
         key_map = {
-            "gemini": os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"),
-            "openai": os.getenv("OPENAI_API_KEY"),
-            "groq": os.getenv("GROQ_API_KEY"),
-            "anthropic": os.getenv("ANTHROPIC_API_KEY"),
-            "ollama": os.getenv("OPENAI_API_KEY") or "ollama",
+            "gemini": (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip() or None,
+            "openai": (os.getenv("OPENAI_API_KEY") or "").strip() or None,
+            "groq": (os.getenv("GROQ_API_KEY") or "").strip() or None,
+            "anthropic": (os.getenv("ANTHROPIC_API_KEY") or "").strip() or None,
+            "ollama": (os.getenv("OPENAI_API_KEY") or "").strip() or "ollama",
         }
 
         if chosen == "auto":
@@ -1015,12 +1099,16 @@ class LLMFileAssistant:
                     chosen = cand
                     break
             else:
-                if os.getenv("OPENAI_BASE_URL"):
+                if os.getenv("OPENAI_BASE_URL", "").strip():
                     chosen = "ollama"
                 elif has_custom_client:
                     chosen = "openai"
                 else:
                     return "mock", None, None, "deterministic-mock"
+
+        if chosen not in PROVIDER_ENDPOINTS:
+            supported = ", ".join([*PROVIDER_ENDPOINTS.keys(), "mock", "auto"])
+            raise ValueError(f"Unsupported provider '{chosen}'. Supported providers: {supported}.")
 
         api_key = key_map.get(chosen)
         if not api_key and chosen != "ollama" and not has_custom_client:
@@ -1028,13 +1116,13 @@ class LLMFileAssistant:
                 f"Provider '{chosen}' was selected, but its API key environment variable is not set."
             )
 
-        default_url, default_model = PROVIDER_ENDPOINTS.get(chosen, (None, "gpt-4o-mini"))
+        default_url, default_model = PROVIDER_ENDPOINTS[chosen]
         env_base_url = os.getenv("OPENAI_BASE_URL", "").strip() or None
         base_url = env_base_url if chosen in ("openai", "ollama") else default_url
         resolved_model = (
-            model_name
-            or os.getenv("LLM_MODEL")
-            or os.getenv(f"{chosen.upper()}_MODEL")
+            (model_name or "").strip()
+            or os.getenv("LLM_MODEL", "").strip()
+            or os.getenv(f"{chosen.upper()}_MODEL", "").strip()
             or default_model
         )
         return chosen, api_key, base_url, resolved_model
@@ -1129,17 +1217,34 @@ class LLMFileAssistant:
             raise RuntimeError(f"Provider '{self.provider}' returned an empty response choices list.")
         choice = choices[0].message
         formatted_calls: List[Dict[str, Any]] = []
-        for tc in choice.tool_calls or []:
+        for idx, tc in enumerate(choice.tool_calls or [], start=1):
             if hasattr(tc, "id"):
+                raw_fn_args = tc.function.arguments
+                if raw_fn_args is None:
+                    raw_fn_args = "{}"
+                elif isinstance(raw_fn_args, dict):
+                    raw_fn_args = _compact_json(raw_fn_args)
                 formatted_calls.append(
                     {
-                        "id": tc.id,
+                        "id": tc.id or f"call_{idx}",
                         "type": "function",
-                        "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+                        "function": {"name": tc.function.name, "arguments": raw_fn_args},
                     }
                 )
-            else:
-                formatted_calls.append(tc)
+            elif isinstance(tc, dict):
+                fn_obj = dict(tc.get("function") or {})
+                raw_fn_args = fn_obj.get("arguments")
+                if raw_fn_args is None:
+                    fn_obj["arguments"] = "{}"
+                elif isinstance(raw_fn_args, dict):
+                    fn_obj["arguments"] = _compact_json(raw_fn_args)
+                formatted_calls.append(
+                    {
+                        "id": tc.get("id") or f"call_{idx}",
+                        "type": tc.get("type", "function"),
+                        "function": fn_obj,
+                    }
+                )
 
         usage_obj = getattr(response, "usage", None)
         usage = {
@@ -1211,7 +1316,7 @@ class LLMFileAssistant:
 
         text_parts: List[str] = []
         tool_calls: List[Dict[str, Any]] = []
-        for block in getattr(response, "content", []):
+        for block in getattr(response, "content", None) or []:
             btype = getattr(block, "type", None)
             if btype == "text":
                 text_parts.append(block.text)
@@ -1222,7 +1327,7 @@ class LLMFileAssistant:
                         "type": "function",
                         "function": {
                             "name": block.name,
-                            "arguments": _compact_json(block.input),
+                            "arguments": _compact_json(block.input if block.input is not None else {}),
                         },
                     }
                 )
@@ -1246,7 +1351,13 @@ class LLMFileAssistant:
         Executes the bounded iterative tool-calling loop.
         Note: Live provider failures are surfaced transparently rather than silently masked.
         """
+        if isinstance(max_iterations, bool) or not isinstance(max_iterations, int) or max_iterations < 1:
+            raise ValueError("max_iterations must be a positive integer.")
+        if isinstance(max_tool_calls, bool) or not isinstance(max_tool_calls, int) or max_tool_calls < 0:
+            raise ValueError("max_tool_calls must be a non-negative integer.")
+
         start_time = time.perf_counter()
+        history_checkpoint = len(self.messages)
         self.messages.append({"role": "user", "content": user_query})
         self.last_trace = []
 
@@ -1260,98 +1371,103 @@ class LLMFileAssistant:
             re.search(r"\b(overwrite|replace|regenerate|update)\b", user_query.lower())
         )
 
-        for turn in range(1, max_iterations + 1):
-            turns_used = turn
-            content, tool_calls, turn_usage = self._call_model()
+        try:
+            for turn in range(1, max_iterations + 1):
+                turns_used = turn
+                content, tool_calls, turn_usage = self._call_model()
 
-            for k in query_usage:
-                query_usage[k] += turn_usage.get(k, 0)
+                for k in query_usage:
+                    query_usage[k] += turn_usage.get(k, 0)
 
-            if not tool_calls:
-                final_answer = content or "Task completed."
-                self.messages.append({"role": "assistant", "content": final_answer})
-                self._finalize_metrics(query_usage, tool_calls_executed, turns_used, start_time)
-                self._compact_prior_read_outputs()
-                return final_answer
+                if not tool_calls:
+                    final_answer = content or "Task completed."
+                    self.messages.append({"role": "assistant", "content": final_answer})
+                    self._finalize_metrics(query_usage, tool_calls_executed, turns_used, start_time)
+                    self._compact_prior_read_outputs()
+                    return final_answer
 
-            assistant_msg: Dict[str, Any] = {"role": "assistant", "tool_calls": tool_calls}
-            if content:
-                assistant_msg["content"] = content
-            self.messages.append(assistant_msg)
+                assistant_msg: Dict[str, Any] = {"role": "assistant", "tool_calls": tool_calls}
+                if content:
+                    assistant_msg["content"] = content
+                self.messages.append(assistant_msg)
 
-            executed_this_turn = 0
-            budget_blocked_this_turn = False
-            for tc in tool_calls:
-                fn_name = tc["function"]["name"]
-                raw_args = tc["function"]["arguments"]
+                executed_this_turn = 0
+                budget_blocked_this_turn = False
+                for tc in tool_calls:
+                    fn_name = tc["function"]["name"]
+                    raw_args = tc["function"]["arguments"]
 
-                # Guard total tool call budget while preserving every tool_call_id response
-                if tool_calls_executed >= max_tool_calls:
-                    budget_blocked_this_turn = True
-                    tool_output_str = _compact_json(
-                        {
-                            "success": False,
-                            "error_code": "TOOL_LIMIT_EXCEEDED",
-                            "error": f"Tool execution budget ({max_tool_calls}) exhausted for this query.",
-                        }
-                    )
-                else:
-                    sig = _canonical_tool_signature(fn_name, raw_args)
-                    if sig in seen_signatures:
-                        consecutive_duplicates += 1
+                    # Guard total tool call budget while preserving every tool_call_id response
+                    if tool_calls_executed >= max_tool_calls:
+                        budget_blocked_this_turn = True
                         tool_output_str = _compact_json(
                             {
                                 "success": False,
-                                "error_code": "DUPLICATE_CALL_BLOCKED",
-                                "error": f"Duplicate call '{fn_name}' already ran with identical arguments.",
+                                "error_code": "TOOL_LIMIT_EXCEEDED",
+                                "error": f"Tool execution budget ({max_tool_calls}) exhausted for this query.",
                             }
                         )
                     else:
-                        seen_signatures.add(sig)
-                        consecutive_duplicates = 0
-                        tool_calls_executed += 1
-                        executed_this_turn += 1
-                        self._info(f"{YELLOW}> [TOOL CALL] {fn_name}({raw_args}){RESET}")
-                        tool_output_str = execute_tool_call(
-                            fn_name, raw_args, allow_overwrite=user_allows_overwrite
-                        )
-                        preview = tool_output_str[:120].replace("\n", " ")
-                        self._info(f"{GREEN}v [TOOL RESULT] {preview}...{RESET}")
+                        sig = _canonical_tool_signature(fn_name, raw_args)
+                        if sig in seen_signatures:
+                            consecutive_duplicates += 1
+                            tool_output_str = _compact_json(
+                                {
+                                    "success": False,
+                                    "error_code": "DUPLICATE_CALL_BLOCKED",
+                                    "error": f"Duplicate call '{fn_name}' already ran with identical arguments.",
+                                }
+                            )
+                        else:
+                            seen_signatures.add(sig)
+                            consecutive_duplicates = 0
+                            tool_calls_executed += 1
+                            executed_this_turn += 1
+                            self._info(f"{YELLOW}> [TOOL CALL] {fn_name}({raw_args}){RESET}")
+                            tool_output_str = execute_tool_call(
+                                fn_name, raw_args, allow_overwrite=user_allows_overwrite
+                            )
+                            preview = tool_output_str[:120].replace("\n", " ")
+                            self._info(f"{GREEN}v [TOOL RESULT] {preview}...{RESET}")
 
-                self.last_trace.append({"tool": fn_name, "arguments": raw_args, "output": tool_output_str})
-                self.messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc["id"],
-                        "content": tool_output_str,
-                    }
-                )
+                    self.last_trace.append({"tool": fn_name, "arguments": raw_args, "output": tool_output_str})
+                    self.messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc["id"],
+                            "content": tool_output_str,
+                        }
+                    )
 
-            if consecutive_duplicates >= 2:
-                stop_msg = "Stopped early due to repeated identical tool calls without progress."
-                self.messages.append({"role": "assistant", "content": stop_msg})
-                self._finalize_metrics(query_usage, tool_calls_executed, turns_used, start_time)
-                self._compact_prior_read_outputs()
-                return stop_msg
+                if consecutive_duplicates >= 2:
+                    stop_msg = "Stopped early due to repeated identical tool calls without progress."
+                    self.messages.append({"role": "assistant", "content": stop_msg})
+                    self._finalize_metrics(query_usage, tool_calls_executed, turns_used, start_time)
+                    self._compact_prior_read_outputs()
+                    return stop_msg
 
-            if (
-                budget_exhausted_prev_turn
-                and budget_blocked_this_turn
-                and executed_this_turn == 0
-                and turn < max_iterations
-            ):
-                budget_msg = f"Stopped early: tool execution budget ({max_tool_calls}) reached."
-                self.messages.append({"role": "assistant", "content": budget_msg})
-                self._finalize_metrics(query_usage, tool_calls_executed, turns_used, start_time)
-                self._compact_prior_read_outputs()
-                return budget_msg
-            budget_exhausted_prev_turn = budget_blocked_this_turn
+                if (
+                    budget_exhausted_prev_turn
+                    and budget_blocked_this_turn
+                    and executed_this_turn == 0
+                    and turn < max_iterations
+                ):
+                    budget_msg = f"Stopped early: tool execution budget ({max_tool_calls}) reached."
+                    self.messages.append({"role": "assistant", "content": budget_msg})
+                    self._finalize_metrics(query_usage, tool_calls_executed, turns_used, start_time)
+                    self._compact_prior_read_outputs()
+                    return budget_msg
+                budget_exhausted_prev_turn = budget_blocked_this_turn
 
-        max_msg = f"Reached maximum tool execution rounds ({max_iterations})."
-        self.messages.append({"role": "assistant", "content": max_msg})
-        self._finalize_metrics(query_usage, tool_calls_executed, turns_used, start_time)
-        self._compact_prior_read_outputs()
-        return max_msg
+            max_msg = f"Reached maximum tool execution rounds ({max_iterations})."
+            self.messages.append({"role": "assistant", "content": max_msg})
+            self._finalize_metrics(query_usage, tool_calls_executed, turns_used, start_time)
+            self._compact_prior_read_outputs()
+            return max_msg
+        except Exception:
+            # Roll back failed turn messages so REPL sessions remain alternating and uncorrupted
+            del self.messages[history_checkpoint:]
+            raise
 
     def _finalize_metrics(
         self, query_usage: Dict[str, int], tool_calls_executed: int, turns_used: int, start_time: float
@@ -1408,16 +1524,19 @@ def main() -> None:
         )
     except Exception as init_err:
         print(f"{RED}[ERROR] Initialization failed: {init_err}{RESET}")
-        raise SystemExit(1)
+        raise SystemExit(1) from init_err
 
-    if args.query:
+    if args.query is not None:
+        if not args.query.strip():
+            print(f"{RED}[ERROR] Query cannot be empty.{RESET}")
+            raise SystemExit(1)
         if not args.quiet:
             print(f"\n{BOLD}{CYAN}=== USER QUERY ==={RESET}\n{args.query}\n")
         try:
             answer = assistant.process_query(args.query)
         except Exception as run_err:
             print(f"{RED}[LIVE API ERROR] Provider={assistant.provider}: {run_err}{RESET}")
-            raise SystemExit(1)
+            raise SystemExit(1) from run_err
         print(f"\n{BOLD}{GREEN}=== ASSISTANT RESPONSE ==={RESET}\n{answer}\n")
         return
 
@@ -1432,7 +1551,7 @@ def main() -> None:
             if not user_input:
                 continue
             cmd = user_input.lower()
-            if cmd in ("/exit", "exit", "quit"):
+            if cmd in ("/exit", "/quit", "exit", "quit"):
                 print("Goodbye!")
                 break
             if cmd == "/clear":

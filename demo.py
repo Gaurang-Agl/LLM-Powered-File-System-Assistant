@@ -17,9 +17,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
-from pathlib import Path
 
 import fs_tools
 from llm_file_assistant import LLMFileAssistant
@@ -53,11 +53,15 @@ def run_demo(auto_mode: bool = False, provider: str = "auto", model: str | None 
         print(f"  - {f['name']} ({f['extension']}, {f['size']} bytes)")
 
     john = fs_tools.read_file("resumes/resume_john_doe.pdf")
-    print(f"\nMulti-page PDF check (resume_john_doe.pdf): pages={john['metadata'].get('page_count')}, words={john['metadata'].get('word_count')}")
+    print(
+        f"\nMulti-page PDF check (resume_john_doe.pdf): "
+        f"pages={john['metadata'].get('page_count')}, words={john['metadata'].get('word_count')}"
+    )
     cpp_res = fs_tools.search_in_file("resumes/resume_grace_hopper.docx", "C++")
     print(f"Literal special-char search ('C++' in resume_grace_hopper.docx): match_count={cpp_res['match_count']}")
 
-    summary_file = Path("output/summary_resume_john_doe.txt")
+    default_summary_rel = "output/summary_resume_john_doe.txt"
+    summary_file = fs_tools.PROJECT_ROOT / default_summary_rel
     if summary_file.exists():
         summary_file.unlink()
 
@@ -74,17 +78,29 @@ def run_demo(auto_mode: bool = False, provider: str = "auto", model: str | None 
         response = assistant.process_query(query)
         print(f"\nAssistant >\n{response}")
 
+    written_rel = default_summary_rel
+    for item in reversed(assistant.last_trace):
+        if item.get("tool") == "write_file":
+            try:
+                parsed_out = json.loads(item["output"])
+                if parsed_out.get("success") and parsed_out.get("filepath"):
+                    written_rel = parsed_out["filepath"]
+                    break
+            except Exception:
+                pass
+    summary_file = fs_tools.PROJECT_ROOT / written_rel
+
     _pause(auto_mode, "Press Enter to verify output file & sandbox security")
     _banner("SECURITY GUARD & OUTPUT VERIFICATION")
     blocked = fs_tools.read_file(".env")
     print(f"Sandbox check read_file('.env') -> success={blocked['success']}, error_code={blocked['error_code']}")
-    overwrite_blocked = fs_tools.write_file("output/summary_resume_john_doe.txt", "overwrite probe")
+    overwrite_blocked = fs_tools.write_file(written_rel, "overwrite probe")
     print(
-        f"Overwrite guard write_file('output/summary_resume_john_doe.txt', ...) "
+        f"Overwrite guard write_file('{written_rel}', ...) "
         f"-> success={overwrite_blocked['success']}, error_code={overwrite_blocked['error_code']}"
     )
     if summary_file.exists():
-        print(f"Verified output file: {summary_file.as_posix()} ({summary_file.stat().st_size} bytes)")
+        print(f"Verified output file: {written_rel} ({summary_file.stat().st_size} bytes)")
         print("-" * 48)
         print(summary_file.read_text(encoding="utf-8").strip())
         print("-" * 48)
