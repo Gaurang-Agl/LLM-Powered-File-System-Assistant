@@ -1,14 +1,14 @@
 # 2–3 Minute Video Demonstration Script & Storyboard
-## Project: LLM-Powered File System Assistant
+**Project:** LLM-Powered File System Assistant | **Author:** Gaurang Agarwal
 
-This storyboard guides the **2:30–2:45 demonstration video** using `demo.py` (interactive pause mode) or `llm_file_assistant.py`.
+Personal walkthrough plan for the **2:30–2:45 demonstration video** using `demo.py` (interactive pause mode) or `llm_file_assistant.py`.
 
 ---
 
-### Setup Before Recording
+### Pre-Recording Checklist
 - Terminal window (16–18pt font) open at the project root.
 - Editor showing `fs_tools.py`, `llm_file_assistant.py`, and `resumes/`.
-- Confirm `.env` is configured for your live LLM provider (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, or `ANTHROPIC_API_KEY`), or run without a key to show explicit `[Offline Deterministic Mock]` mode.
+- `.env` configured with a live provider key (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, or `ANTHROPIC_API_KEY`) for live tool-call traces, or run with `--mock` for zero-cost offline determinism.
 
 ---
 

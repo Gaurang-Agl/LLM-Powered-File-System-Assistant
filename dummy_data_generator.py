@@ -1,5 +1,6 @@
 """
 dummy_data_generator.py - Generates 8 realistic fictional resumes across PDF, DOCX, and TXT.
+Author: Gaurang Agarwal
 ---------------------------------------------------------------------------------------------
 Includes deliberate assessment stress tests:
 - resume_john_doe.pdf: 2-page PDF (tests multi-page PDF extraction & page_count == 2)

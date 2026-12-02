@@ -1,34 +1,36 @@
-# 📂 LLM-Powered File System Assistant
+# LLM-Powered File System Assistant
+
+**Author:** Gaurang Agarwal | **Language:** Python 3.10+ (verified on 3.14.6)
 
 [![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.14-3776AB?logo=python&logoColor=white)](requirements.txt)
 [![Tool Calling](https://img.shields.io/badge/LLM-Function%20Calling-orange.svg)](https://platform.openai.com/docs/guides/function-calling)
 [![Security](https://img.shields.io/badge/Sandbox-Read%2FWrite%20Isolated-blue.svg)](fs_tools.py)
 
-A modular, sandboxed Python file-system assistant powered by Large Language Model (LLM) function calling. It discovers local directories, parses multi-format resume documents (`.pdf`, `.docx`, `.txt`), performs case-insensitive literal and cross-line keyword searches with contextual snippets, and atomically generates structured summary reports onto the filesystem.
+A modular, sandboxed Python file-system assistant powered by Large Language Model (LLM) function calling. It discovers local directories, parses multi-format resume documents (`.pdf`, `.docx`, `.txt`), performs case-insensitive literal and cross-line keyword searches with contextual snippets, and atomically writes structured summary reports onto the filesystem.
 
 Designed around clean separation of concerns (`fs_tools.py` for sandboxed I/O and `llm_file_assistant.py` for multi-turn tool orchestration), strict Pydantic argument validation, overwrite-safe writes, minimal token overhead, and deterministic offline verification.
 
 ---
 
-## 📚 Table of Contents
+## Table of Contents
 
-- [🎯 Objectives & Requirement Traceability](#-objectives--requirement-traceability)
-- [📈 Version Evolution (Version 1.0 → Version 4.0)](#-version-evolution-version-10--version-40)
-- [🏗️ System Architecture & Execution Flow](#️-system-architecture--execution-flow)
-- [🛡️ Security, Sandboxing & Token Optimization](#️-security-sandboxing--token-optimization)
-- [📁 Project Structure](#-project-structure)
-- [🚀 Quickstart & Installation](#-quickstart--installation)
-- [💻 Usage & CLI Modes](#-usage--cli-modes)
-- [🛠️ Core Tools Reference (`fs_tools.py`)](#️-core-tools-reference-fs_toolspy)
-- [📋 Error Codes & Response Contracts](#-error-codes--response-contracts)
-- [📄 Sample Resume Dataset](#-sample-resume-dataset)
-- [🧪 Automated Testing & Coverage](#-automated-testing--coverage)
-- [🎥 Demo Video Walkthrough (2–3 Minutes)](#-demo-video-walkthrough-23-minutes)
-- [🔭 Limitations & Future Scope](#-limitations--future-scope)
+- [Objectives & Requirement Coverage](#objectives--requirement-coverage)
+- [Version Evolution (Version 1.0 → Version 4.0)](#version-evolution-version-10--version-40)
+- [System Architecture & Execution Flow](#system-architecture--execution-flow)
+- [Security, Sandboxing & Token Optimization](#security-sandboxing--token-optimization)
+- [Project Structure](#project-structure)
+- [Quickstart & Installation](#quickstart--installation)
+- [Usage & CLI Modes](#usage--cli-modes)
+- [Core Tools Reference (`fs_tools.py`)](#core-tools-reference-fs_toolspy)
+- [Error Codes & Response Contracts](#error-codes--response-contracts)
+- [Sample Resume Dataset](#sample-resume-dataset)
+- [Automated Testing & Coverage](#automated-testing--coverage)
+- [Demo Video Walkthrough (2–3 Minutes)](#demo-video-walkthrough-23-minutes)
+- [Engineering Design Decisions & Limitations](#engineering-design-decisions--limitations)
 
 ---
 
-## 🎯 Objectives & Requirement Traceability
+## Objectives & Requirement Coverage
 
 - **LLM Function Calling / Tool Use (`llm_file_assistant.py`)**: Standard OpenAI-compatible JSON tool schemas (`tools=[{"type": "function", ...}]`) plus programmatic `to_anthropic_tools()` translation, executing an iterative multi-turn loop with multi-call `tool_call_id` correlation and sequential deterministic tool execution.
 - **Structured Tool Interfaces (`fs_tools.py`)**: Predictable dictionary/list contracts with UTC ISO-8601 timestamps, POSIX-normalized paths, positive limit validation, and machine-readable `error_code` diagnostics.
@@ -36,12 +38,12 @@ Designed around clean separation of concerns (`fs_tools.py` for sandboxed I/O an
 - **Multi-Format Document Parsing**:
   - **PDF (`pypdf`)**: Multi-page extraction with page counts, encrypted PDF detection, and empty/image-only warnings.
   - **DOCX (`python-docx`)**: Preserves original body paragraph/table order via block iteration, deduplicates merged table cells via `_tc`, and extracts default, first-page, and even-page headers/footers.
-  - **TXT**: Encoding cascade (`utf-8` / `utf-8-sig` → `cp1252` → `latin-1`) with fallback warnings.
-- **Live LLM vs. Honest Offline Mock Execution**:
-  - **Live Mode**: OpenAI, Google Gemini, Groq, and local Ollama use the unified `openai` Chat Completions client (via `base_url`), while Anthropic uses its native Messages API adapter (`to_anthropic_tools()` / `_call_anthropic()`). Live API failures are surfaced visibly and are never silently replaced with mock outputs.
-  - **Offline Deterministic Mock (`--mock` or when no API key is configured)**: A rule-based simulator (`DeterministicMockEngine`) that dynamically runs real `fs_tools` functions, asks for clarification on ambiguous queries rather than guessing keywords/filenames, and prints explicit `[Offline Deterministic Mock]` banners.
+  - **TXT**: Encoding cascade (`utf-8` / `utf-8-sig` → `cp1252` → `latin-1`) with binary rejection and fallback warnings.
+- **Live LLM vs. Offline Deterministic Mock Execution**:
+  - **Live Mode**: OpenAI, Google Gemini API, Groq, and local Ollama endpoints share the unified `openai` Chat Completions client (via `base_url`), while Anthropic uses its native Messages API adapter (`to_anthropic_tools()` / `_call_anthropic()`). Live API errors are surfaced visibly and are never silently replaced with mock outputs.
+  - **Offline Deterministic Mock (`--mock` or when no API key is configured)**: A deterministic rule-based simulator (`DeterministicMockEngine`) that dynamically runs real `fs_tools` functions, asks for clarification on ambiguous queries rather than guessing keywords/filenames, and prints explicit `[Offline Deterministic Mock]` banners.
 
-### Assignment Requirement Traceability
+### Requirement Coverage Matrix
 
 | Requirement | Implementation | Verification Evidence |
 | :--- | :--- | :--- |
@@ -54,7 +56,7 @@ Designed around clean separation of concerns (`fs_tools.py` for sandboxed I/O an
 
 ---
 
-## 📈 Version Evolution (Version 1.0 → Version 4.0)
+## Version Evolution (Version 1.0 → Version 4.0)
 
 This repository evolved iteratively across four documented versions, moving from a baseline prototype to a hardened, token-optimized submission:
 
@@ -76,7 +78,7 @@ This repository evolved iteratively across four documented versions, moving from
 
 ---
 
-## 🏗️ System Architecture & Execution Flow
+## System Architecture & Execution Flow
 
 ### High-Level Component Architecture
 
@@ -131,7 +133,7 @@ sequenceDiagram
 
 ---
 
-## 🛡️ Security, Sandboxing & Token Optimization
+## Security, Sandboxing & Token Optimization
 
 ### Security Boundaries
 - **Split Read / Write Sandboxes**: `_resolve_safe_path()` anchors relative paths to `PROJECT_ROOT` and resolves `..` segments and symlinks before checking containment:
@@ -149,7 +151,7 @@ sequenceDiagram
 
 ---
 
-## 📁 Project Structure
+## Project Structure
 
 ```text
 LLM-Powered-File-System-Assistant/
@@ -182,7 +184,7 @@ LLM-Powered-File-System-Assistant/
 
 ---
 
-## 🚀 Quickstart & Installation
+## Quickstart & Installation
 
 ### 1. Prerequisites
 - Python **3.10+** (verified on Python `3.14.6`)
@@ -220,7 +222,7 @@ Optional overrides:
 
 ---
 
-## 💻 Usage & CLI Modes
+## Usage & CLI Modes
 
 ### A. Guided Live Demo (`demo.py`)
 ```bash
@@ -284,7 +286,7 @@ CLI flags: `--provider [auto|gemini|openai|groq|anthropic|ollama|mock]`, `--mode
 
 ---
 
-## 🛠️ Core Tools Reference (`fs_tools.py`)
+## Core Tools Reference (`fs_tools.py`)
 
 ### 1. `read_file(filepath: str, max_chars: Optional[int] = 12000) -> dict`
 Extracts text content, metadata, and extraction warnings from `.pdf`, `.docx`, or `.txt` resumes in `resumes/` (and `.txt`, `.md`, `.json`, `.csv`, `.log` reports in `output/`).
@@ -365,7 +367,7 @@ res = fs_tools.search_in_file("resumes/resume_grace_hopper.docx", "C++")
 
 ---
 
-## 📋 Error Codes & Response Contracts
+## Error Codes & Response Contracts
 
 | Error Code | Source | Meaning |
 | :--- | :--- | :--- |
@@ -385,7 +387,7 @@ res = fs_tools.search_in_file("resumes/resume_grace_hopper.docx", "C++")
 
 ---
 
-## 📄 Sample Resume Dataset
+## Sample Resume Dataset
 
 Generated by `dummy_data_generator.py` with synthetic contact details (`@example.com`) and verified against `GROUND_TRUTH_MANIFEST`:
 
@@ -402,7 +404,7 @@ Generated by `dummy_data_generator.py` with synthetic contact details (`@example
 
 ---
 
-## 🧪 Automated Testing & Coverage
+## Automated Testing & Coverage
 
 All tests use isolated `tmp_path` fixtures via `tests/conftest.py` so running `pytest` leaves `output/` and `resumes/` untouched.
 
@@ -410,13 +412,13 @@ All tests use isolated `tmp_path` fixtures via `tests/conftest.py` so running `p
 pytest --cov=fs_tools --cov=llm_file_assistant --cov-report=term-missing
 ```
 
-Run the command above to verify the full suite (verified offline baseline on Python `3.14.6`: **52 passed in 1.31s**, **91%** `fs_tools.py`, **85%** `llm_file_assistant.py`, **87%** overall coverage across PDF/DOCX/TXT extraction, binary-TXT rejection, image-only PDF warnings, DOCX block order & first/even headers/footers, limit validation, atomic writes & overwrite/intent protection, sandbox containment, normalized duplicate detection, LLM-boundary payload slimming, and mock/client orchestration).
+Verified offline baseline on Python `3.14.6`: **52 passed in 1.31s** (`fs_tools.py` **91%**, `llm_file_assistant.py` **85%**, overall **87%** coverage across PDF/DOCX/TXT extraction, binary-TXT rejection, image-only PDF warnings, DOCX block order & first/even headers/footers, limit validation, atomic writes & overwrite/intent protection, sandbox containment, normalized duplicate detection, LLM-boundary payload slimming, and mock/client orchestration).
 
-> **Live-Provider Verification Note:** All automated tests use isolated `tmp_path` fixtures and fake/mock clients with zero API charges. Before submitting or recording a live demo, add one API key to `.env` (for example `OPENAI_API_KEY` or `GEMINI_API_KEY`) and run `python llm_file_assistant.py --query "Find resumes mentioning Python experience"` to observe live tool calls and `[USAGE]` telemetry.
+> **Live API Configuration Note:** Automated unit tests use isolated `tmp_path` fixtures and mocked/deterministic clients so the suite runs cleanly with zero API cost. To execute queries against a live model endpoint, copy `.env.example` to `.env`, set one provider key (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, or `ANTHROPIC_API_KEY`), and run `python llm_file_assistant.py --query "Find resumes mentioning Python experience"`.
 
 ---
 
-## 🎥 Demo Video Walkthrough (2–3 Minutes)
+## Demo Video Walkthrough (2–3 Minutes)
 
 See [demo_script.md](demo_script.md) for the complete storyboard synchronized with `python demo.py`:
 1. **0:00 – 0:25** — Architecture overview (`fs_tools.py` vs. `llm_file_assistant.py`)
@@ -428,8 +430,15 @@ See [demo_script.md](demo_script.md) for the complete storyboard synchronized wi
 
 ---
 
-## 🔭 Limitations & Future Scope
+## Engineering Design Decisions & Limitations
 
-- **No OCR**: Image-only scanned PDFs are detected and flagged (`"no_extractable_text"`, `"possible_scanned_or_blank_pdf"`) rather than OCR-processed.
-- **Single-User Local CLI**: Built as a lightweight local tool-calling assistant without a web UI, persistent database, or OS container isolation.
-- **Future Enhancements**: Optional Tesseract OCR fallback, structured multi-candidate ranking reports, and optional `anthropic` SDK packaging.
+### Key Design Trade-Offs (Author Notes — Gaurang Agarwal)
+- **Decoupled File Tools (`fs_tools.py`) vs. Orchestrator (`llm_file_assistant.py`):** Kept `fs_tools.py` free of any LLM SDK imports so all file extraction, path validation, and search behaviors can be unit-tested and reused directly from Python without network or model dependencies.
+- **Application Sandbox & Overwrite Safety:** Enforced split `READ_ROOTS` (`resumes/`, `output/`) vs. `WRITE_ROOTS` (`output/`) in Python rather than relying on system-prompt instructions alone, paired with `overwrite=False` default and user-intent gating so untrusted resume text cannot force file overwrites.
+- **Unified Single-SDK Adapter vs. Heavy Frameworks:** Built directly on the standard `openai` Python SDK (serving OpenAI, Google Gemini API, Groq, and local Ollama via `base_url`) plus a lightweight native translator for Anthropic rather than introducing orchestration frameworks like LangChain, keeping behavior deterministic and easy to inspect.
+- **Document Parsing & Token Discipline:** Handled real-world layout issues encountered during testing—PDF line-wrapped phrases (`"Python\nexperience"` in `resume_john_doe.pdf`), Word merged-cell XML duplication (`_tc`), and literal regex escaping for `C++`/`.NET` (`resume_grace_hopper.docx`)—and slimmed tool payloads at the LLM boundary to cut 8-resume search payloads from `10,852` down to `4,999` bytes.
+
+### Known Limitations & Future Scope
+- **No OCR:** Image-only scanned PDFs are detected and flagged (`"no_extractable_text"`, `"possible_scanned_or_blank_pdf"`) rather than OCR-processed.
+- **Single-User Local CLI:** Built as a lightweight local tool-calling CLI without a web UI, persistent database, or OS container isolation.
+- **Future Scope:** Optional Tesseract OCR fallback, structured multi-candidate ranking reports, and optional `anthropic` SDK packaging.

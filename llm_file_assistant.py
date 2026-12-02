@@ -1,5 +1,6 @@
 """
 llm_file_assistant.py - LLM-Powered File System Assistant (Part B)
+Author: Gaurang Agarwal
 ------------------------------------------------------------------
 Integrates sandboxed file-system tools with LLM function calling.
 
@@ -427,7 +428,7 @@ def execute_tool_call(
 
 
 # ============================================================================
-# 3. HONEST DETERMINISTIC OFFLINE MOCK ENGINE
+# 3. DETERMINISTIC OFFLINE MOCK ENGINE
 # ============================================================================
 
 class DeterministicMockEngine:

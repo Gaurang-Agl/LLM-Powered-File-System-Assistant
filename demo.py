@@ -1,5 +1,6 @@
 """
 demo.py - Guided & Automated Demonstration Script
+Author: Gaurang Agarwal
 -------------------------------------------------
 Walks through all core capabilities for a 2-3 minute walkthrough video:
 1. Part A smoke verification (list_files, 2-page PDF, DOCX table/header, C++ search)

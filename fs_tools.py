@@ -1,5 +1,6 @@
 """
 fs_tools.py - Core File System Tools Module (Part A)
+Author: Gaurang Agarwal
 ----------------------------------------------------
 Provides four sandboxed, structured file-system tools for document intelligence:
 1. read_file(filepath: str, max_chars: Optional[int] = 12000) -> dict
