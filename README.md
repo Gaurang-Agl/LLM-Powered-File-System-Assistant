@@ -13,6 +13,7 @@ Designed around clean separation of concerns (`fs_tools.py` for sandboxed I/O an
 ## 📚 Table of Contents
 
 - [🎯 Objectives & Requirement Traceability](#-objectives--requirement-traceability)
+- [📈 Version Evolution (Version 1.0 → Version 4.0)](#-version-evolution-version-10--version-40)
 - [🏗️ System Architecture & Execution Flow](#️-system-architecture--execution-flow)
 - [🛡️ Security, Sandboxing & Token Optimization](#️-security-sandboxing--token-optimization)
 - [📁 Project Structure](#-project-structure)
@@ -50,6 +51,28 @@ Designed around clean separation of concerns (`fs_tools.py` for sandboxed I/O an
 | **Part A (60%): `search_in_file(filepath, keyword) -> dict`** | `fs_tools.search_in_file()` (`re.escape`, wrapped lines, capped snippets) | `tests/test_fs_tools.py` (`test_search_*`, manifest counts) |
 | **Part B (40%): LLM Integration & 3 Benchmark Queries** | `llm_file_assistant.py` (`TOOLS_SCHEMA`, `execute_tool_call`, `LLMFileAssistant`) | `tests/test_assistant.py` & `python demo.py --auto` |
 | **Deliverables: Dependencies, Sample Data, Docs, Demo** | `requirements.txt`, `resumes/` (8 files), `README.md`, `demo.py`, `demo_script.md` | `GROUND_TRUTH_MANIFEST`, `pytest`, `demo.py --auto` |
+
+---
+
+## 📈 Version Evolution (Version 1.0 → Version 4.0)
+
+This repository evolved iteratively across four documented versions, moving from a baseline prototype to a hardened, token-optimized submission:
+
+### Version 1.0 — Initial Baseline Build
+- **What was built initially:** Core Part A module (`fs_tools.py`), Part B orchestration (`llm_file_assistant.py`), synthetic dataset generator (`dummy_data_generator.py`), initial `README.md`, `demo_script.md`, and 20 baseline unit tests.
+- **Initial limitations identified:** Single `PROJECT_ROOT` path containment permitted reading non-resume workspace files and writing broadly under root; non-atomic writes lacked temporary-file replacement; keyword search ran line-by-line without regex escaping or wrapped-line handling; mock workflows sliced only the first four resumes (`[:4]`) with hardcoded summary fields; and tests wrote directly to `output/`.
+
+### Version 2.0 — Sandboxing, Document Parsing & Multi-Provider Hardening
+- **Filesystem & parser upgrades:** Split `READ_ROOTS` (`resumes/`, `output/`) from `WRITE_ROOTS` (`output/`), added `_has_symlink_component()` traversal blocking, `MAX_FILE_SIZE_BYTES = 10 MB`, Windows-safe atomic writes (`NamedTemporaryFile` + `os.replace()`), Strategy extractors for PDF (`page_count`, `ENCRYPTED_PDF`, empty/image-only warnings), DOCX (tables, merged-cell `_tc` deduplication, headers/footers), and TXT (`utf-8-sig`/`utf-8` → `cp1252` → `latin-1`), plus literal `re.escape()` cross-line search preserving 1-based `line_number`.
+- **LLM orchestration & testing:** Added lean `TOOLS_SCHEMA`, `to_anthropic_tools()` / `_call_anthropic()`, strict Pydantic (`extra="forbid"`) validation, bounded multi-turn loop (`8` turns / `20` tool calls) with `tool_call_id` correlation, duplicate-call blocking, compact JSON, static `SYSTEM_PROMPT`, REPL compaction, `demo.py`, and isolated `tmp_path` tests (29 tests).
+
+### Version 3.0 — Correctness, Overwrite Protection & Answer-Delivery Upgrades
+- **Safety & validation:** Switched `write_file()` to safe `overwrite=False` default (`OVERWRITE_DENIED`), validated `bool` and positive bounds (`max_chars`, `max_matches`, `context_radius`), and added pre-call `TOOL_TIMEOUT` normalization.
+- **DOCX & Mock quality:** Switched `_extract_docx()` to `doc.element.body.iterchildren()` preserving exact paragraph/table order alongside default/first-page/even-page headers and footers; removed hardcoded `"Python"` mock defaults in favor of honest clarification; added dynamic candidate identity extraction plus explicit `No matches` and `Skipped/unreadable` reporting; made `reasoning_effort` opt-in; added canonical duplicate-call normalization and `expected_search_counts` in `GROUND_TRUTH_MANIFEST` (40 isolated tests).
+
+### Version 4.0 — Final Submission Hardening, Bug Remediation & Minimum-Token Optimization *(Current Latest)*
+- **Minimum AI token usage:** Added `_slim_tool_payload_for_llm()` inside `execute_tool_call()` (strips zero-information `error: null`, `error_code: null`, empty `warnings: []`, and duplicate `filename`/`extension`/`metadata.name` on success, and caps LLM-facing search snippets at `DEFAULT_LLM_MAX_MATCHES = 5` while keeping `match_count` exact), raised `DEFAULT_COMPACT_THRESHOLD_CHARS` from `600` to `1500`, and added concise-output instructions to `SYSTEM_PROMPT`. Across the 8 resumes, LLM-boundary payloads dropped from `10,852 → 9,791` bytes (`read_file`) and `5,916 → 4,999` bytes (`search_in_file`, **48.9% reduction** vs. slimmed full reads).
+- **Security & reliability fixes:** Separated `ALLOWED_RESUME_EXTENSIONS` (`.pdf`, `.docx`, `.txt`) from `ALLOWED_OUTPUT_EXTENSIONS` (`.txt`, `.md`, `.json`, `.csv`), added NUL/control-byte binary rejection in `_extract_txt()`, added pre-replace `overwrite` re-check and user-intent `allow_overwrite` gating in `process_query()`, mapped `NotADirectoryError` to `NOT_A_DIRECTORY`, isolated `OPENAI_BASE_URL` to `openai`/`ollama`, guarded `_call_anthropic()` malformed-JSON history replay + raised `max_tokens=2048`, guarded empty `response.choices` and repeated post-budget loops, fixed REPL `EOFError` exit, resolved Mock edge cases (`Python.`, `"without"` false-trigger, singular file reads, `MAX_FILES_PER_REQUEST = 10`, and batch `TOOL_LIMIT_EXCEEDED` reporting), and expanded isolated tests to **52 passing** (**87% total coverage**).
 
 ---
 
@@ -264,7 +287,7 @@ CLI flags: `--provider [auto|gemini|openai|groq|anthropic|ollama|mock]`, `--mode
 ## 🛠️ Core Tools Reference (`fs_tools.py`)
 
 ### 1. `read_file(filepath: str, max_chars: Optional[int] = 12000) -> dict`
-Extracts text content, metadata, and extraction warnings from `.pdf`, `.docx`, or text files inside `resumes/` or `output/`.
+Extracts text content, metadata, and extraction warnings from `.pdf`, `.docx`, or `.txt` resumes in `resumes/` (and `.txt`, `.md`, `.json`, `.csv`, `.log` reports in `output/`).
 ```python
 import fs_tools
 
@@ -278,9 +301,9 @@ res = fs_tools.read_file("resumes/resume_john_doe.pdf")
 #   "metadata": {
 #     "name": "resume_john_doe.pdf",
 #     "size": 3513,
-#     "modified_date": "2026-12-02T12:46:00+00:00",
+#     "modified_date": "2026-12-02T12:46:04+00:00",
 #     "word_count": 213,
-#     "character_count": 1702,
+#     "character_count": 1590,
 #     "truncated": False,
 #     "page_count": 2,
 #     "extraction_status": "success"
@@ -346,13 +369,16 @@ res = fs_tools.search_in_file("resumes/resume_grace_hopper.docx", "C++")
 
 | Error Code | Source | Meaning |
 | :--- | :--- | :--- |
+| `INVALID_PATH` | `fs_tools` | Empty path or directory target where a file path is required |
 | `FILE_NOT_FOUND` / `DIRECTORY_NOT_FOUND` / `NOT_A_DIRECTORY` | `fs_tools` / Dispatcher | Target file, directory, or non-directory path error |
 | `ACCESS_DENIED` | `fs_tools` / Dispatcher | Path traversal (`..`), unauthorized folder, or symlink escape blocked |
-| `UNSUPPORTED_FILE_TYPE` | `fs_tools` | File extension outside allowed read or write extensions |
+| `UNSUPPORTED_FILE_TYPE` | `fs_tools` | File extension outside allowed resume or output extensions |
 | `FILE_TOO_LARGE` | `fs_tools` | File exceeds 10 MB safety cap |
-| `ENCRYPTED_PDF` / `EXTRACTION_FAILED` | `fs_tools` | Encrypted, corrupted, or undecodable document |
+| `ENCRYPTED_PDF` / `EXTRACTION_FAILED` | `fs_tools` | Encrypted, corrupted, binary-disguised, or undecodable document |
+| `MISSING_DEPENDENCY` | `fs_tools` | Required parsing library (`pypdf` or `python-docx`) is not installed |
 | `EMPTY_KEYWORD` | `fs_tools` | Empty or whitespace-only search keyword |
-| `OVERWRITE_DENIED` | `fs_tools` | File exists and `overwrite=False` (default) |
+| `OVERWRITE_DENIED` | `fs_tools` / Dispatcher | File exists with `overwrite=False` or overwrite not authorized by user request |
+| `FILE_WRITE_ERROR` / `FILE_READ_ERROR` | `fs_tools` | Atomic disk write failure or search pre-read failure |
 | `UNKNOWN_TOOL` / `INVALID_JSON` / `INVALID_ARGUMENT` | Dispatcher / `fs_tools` | Unregistered tool, broken JSON, invalid limits (`<= 0`), or Pydantic schema mismatch |
 | `TOOL_TIMEOUT` / `TOOL_EXECUTION_ERROR` | Dispatcher | Tool timed out or raised an unexpected runtime error |
 | `TOOL_LIMIT_EXCEEDED` / `DUPLICATE_CALL_BLOCKED` | Orchestrator | Tool-call budget exhausted or normalized duplicate call stopped |
@@ -384,7 +410,7 @@ All tests use isolated `tmp_path` fixtures via `tests/conftest.py` so running `p
 pytest --cov=fs_tools --cov=llm_file_assistant --cov-report=term-missing
 ```
 
-Run the command above to verify the full suite (verified offline baseline on Python `3.14.6`: **52 passed in 2.01s**, **91%** `fs_tools.py`, **85%** `llm_file_assistant.py`, **87%** overall coverage across PDF/DOCX/TXT extraction, binary-TXT rejection, image-only PDF warnings, DOCX block order & first/even headers/footers, limit validation, atomic writes & overwrite/intent protection, sandbox containment, normalized duplicate detection, LLM-boundary payload slimming, and mock/client orchestration).
+Run the command above to verify the full suite (verified offline baseline on Python `3.14.6`: **52 passed in 1.31s**, **91%** `fs_tools.py`, **85%** `llm_file_assistant.py`, **87%** overall coverage across PDF/DOCX/TXT extraction, binary-TXT rejection, image-only PDF warnings, DOCX block order & first/even headers/footers, limit validation, atomic writes & overwrite/intent protection, sandbox containment, normalized duplicate detection, LLM-boundary payload slimming, and mock/client orchestration).
 
 > **Live-Provider Verification Note:** All automated tests use isolated `tmp_path` fixtures and fake/mock clients with zero API charges. Before submitting or recording a live demo, add one API key to `.env` (for example `OPENAI_API_KEY` or `GEMINI_API_KEY`) and run `python llm_file_assistant.py --query "Find resumes mentioning Python experience"` to observe live tool calls and `[USAGE]` telemetry.
 
