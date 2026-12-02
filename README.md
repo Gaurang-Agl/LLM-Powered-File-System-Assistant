@@ -1,20 +1,18 @@
 # 📂 LLM-Powered File System Assistant
 
 [![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.14-3776AB?logo=python&logoColor=white)](requirements.txt)
-[![Tests](https://img.shields.io/badge/Tests-29%20passed-2ea44f?logo=pytest&logoColor=white)](tests/)
-[![Coverage](https://img.shields.io/badge/Coverage-82%25%20total%20(91%25%20fs__tools)-brightgreen)](tests/)
 [![Tool Calling](https://img.shields.io/badge/LLM-Function%20Calling-orange.svg)](https://platform.openai.com/docs/guides/function-calling)
 [![Security](https://img.shields.io/badge/Sandbox-Read%2FWrite%20Isolated-blue.svg)](fs_tools.py)
 
 A modular, sandboxed Python file-system assistant powered by Large Language Model (LLM) function calling. It discovers local directories, parses multi-format resume documents (`.pdf`, `.docx`, `.txt`), performs case-insensitive literal and cross-line keyword searches with contextual snippets, and atomically generates structured summary reports onto the filesystem.
 
-Designed around clean separation of concerns (`fs_tools.py` for sandboxed I/O and `llm_file_assistant.py` for multi-turn tool orchestration), strict Pydantic argument validation, minimal token overhead, and deterministic offline verification.
+Designed around clean separation of concerns (`fs_tools.py` for sandboxed I/O and `llm_file_assistant.py` for multi-turn tool orchestration), strict Pydantic argument validation, overwrite-safe writes, minimal token overhead, and deterministic offline verification.
 
 ---
 
 ## 📚 Table of Contents
 
-- [🎯 Objectives & Key Capabilities](#-objectives--key-capabilities)
+- [🎯 Objectives & Requirement Traceability](#-objectives--requirement-traceability)
 - [🏗️ System Architecture & Execution Flow](#️-system-architecture--execution-flow)
 - [🛡️ Security, Sandboxing & Token Optimization](#️-security-sandboxing--token-optimization)
 - [📁 Project Structure](#-project-structure)
@@ -29,16 +27,29 @@ Designed around clean separation of concerns (`fs_tools.py` for sandboxed I/O an
 
 ---
 
-## 🎯 Objectives & Key Capabilities
+## 🎯 Objectives & Requirement Traceability
 
-- **LLM Function Calling / Tool Use (`llm_file_assistant.py`)**: Standard OpenAI-compatible JSON tool schemas (`tools=[{"type": "function", ...}]`) plus programmatic `to_anthropic_tools()` translation, executing an iterative multi-turn loop with parallel tool-call correlation.
-- **Structured Tool Interfaces (`fs_tools.py`)**: Predictable dictionary/list contracts with UTC ISO-8601 timestamps, POSIX-normalized paths, and machine-readable `error_code` diagnostics.
-- **Programmatic File I/O & Atomic Safety**: Windows- and POSIX-safe atomic writes via same-directory temporary files and `os.replace()`, automatic directory creation inside `output/`, and explicit overwrite tracking (`created` / `overwritten`).
+- **LLM Function Calling / Tool Use (`llm_file_assistant.py`)**: Standard OpenAI-compatible JSON tool schemas (`tools=[{"type": "function", ...}]`) plus programmatic `to_anthropic_tools()` translation, executing an iterative multi-turn loop with multi-call `tool_call_id` correlation and sequential deterministic tool execution.
+- **Structured Tool Interfaces (`fs_tools.py`)**: Predictable dictionary/list contracts with UTC ISO-8601 timestamps, POSIX-normalized paths, positive limit validation, and machine-readable `error_code` diagnostics.
+- **Programmatic File I/O & Atomic Safety**: Windows- and POSIX-safe atomic writes via same-directory temporary files and `os.replace()`, automatic directory creation inside `output/`, safe `overwrite=False` default protection, and explicit overwrite tracking (`created` / `overwritten`).
 - **Multi-Format Document Parsing**:
   - **PDF (`pypdf`)**: Multi-page extraction with page counts, encrypted PDF detection, and empty/image-only warnings.
-  - **DOCX (`python-docx`)**: Extracts body paragraphs, tables (deduplicating merged cells via `_tc`), headers, and footers.
+  - **DOCX (`python-docx`)**: Preserves original body paragraph/table order via block iteration, deduplicates merged table cells via `_tc`, and extracts default, first-page, and even-page headers/footers.
   - **TXT**: Encoding cascade (`utf-8` / `utf-8-sig` → `cp1252` → `latin-1`) with fallback warnings.
-- **Multi-Provider Support + Honest Offline Mock Mode**: Supports **Google Gemini API**, **OpenAI**, **Groq**, **Anthropic**, **Ollama**, and an explicit `--mock` deterministic simulator (`DeterministicMockEngine`) for zero-cost offline testing. Live API failures are surfaced transparently and are never silently replaced with mock outputs.
+- **Live LLM vs. Honest Offline Mock Execution**:
+  - **Live Mode**: OpenAI, Google Gemini, Groq, and local Ollama use the unified `openai` Chat Completions client (via `base_url`), while Anthropic uses its native Messages API adapter (`to_anthropic_tools()` / `_call_anthropic()`). Live API failures are surfaced visibly and are never silently replaced with mock outputs.
+  - **Offline Deterministic Mock (`--mock` or when no API key is configured)**: A rule-based simulator (`DeterministicMockEngine`) that dynamically runs real `fs_tools` functions, asks for clarification on ambiguous queries rather than guessing keywords/filenames, and prints explicit `[Offline Deterministic Mock]` banners.
+
+### Assignment Requirement Traceability
+
+| Requirement | Implementation | Verification Evidence |
+| :--- | :--- | :--- |
+| **Part A (60%): `read_file(filepath) -> dict`** | `fs_tools.read_file()` (PDF, DOCX, TXT, metadata, warnings) | `tests/test_fs_tools.py` (multi-page PDF, image-only PDF, DOCX block order & headers/footers, TXT encodings) |
+| **Part A (60%): `list_files(directory, extension=None) -> list`** | `fs_tools.list_files()` (extension filter, metadata, temp exclusion) | `tests/test_fs_tools.py` (`test_list_files_*`) |
+| **Part A (60%): `write_file(filepath, content) -> dict`** | `fs_tools.write_file()` (`output/` sandbox, atomic replace, `overwrite=False`) | `tests/test_fs_tools.py` (`test_write_file_*`) |
+| **Part A (60%): `search_in_file(filepath, keyword) -> dict`** | `fs_tools.search_in_file()` (`re.escape`, wrapped lines, capped snippets) | `tests/test_fs_tools.py` (`test_search_*`, manifest counts) |
+| **Part B (40%): LLM Integration & 3 Benchmark Queries** | `llm_file_assistant.py` (`TOOLS_SCHEMA`, `execute_tool_call`, `LLMFileAssistant`) | `tests/test_assistant.py` & `python demo.py --auto` |
+| **Deliverables: Dependencies, Sample Data, Docs, Demo** | `requirements.txt`, `resumes/` (8 files), `README.md`, `demo.py`, `demo_script.md` | `GROUND_TRUTH_MANIFEST`, `pytest`, `demo.py --auto` |
 
 ---
 
@@ -82,18 +93,18 @@ sequenceDiagram
     FS-->>Dispatcher: 8 sorted file metadata entries
     Dispatcher-->>Agent: Compact JSON list
 
-    Agent->>Dispatcher: Parallel search_in_file(..., keyword="Python") across 8 files
-    Dispatcher->>FS: search_in_file(...)
+    Agent->>Dispatcher: Multiple search_in_file(..., keyword="Python") calls in one response
+    Dispatcher->>FS: Sequential search_in_file(...) per file
     FS-->>Dispatcher: {match_count, matches_truncated, snippets}
     Dispatcher-->>Agent: Tool results correlated by tool_call_id
 
-    Agent-->>User: Lists 6 matching candidates with line numbers & snippets
+    Agent-->>User: Lists 6 matching candidates (L# + snippets) & 2 non-matches
 ```
 
 ### Design Patterns Applied
 1. **Strategy Pattern (`fs_tools.py`)**: Format-specific extraction strategies (`_extract_pdf`, `_extract_docx`, `_extract_txt`) sit cleanly behind `read_file()` with zero LLM SDK imports.
 2. **Registry / Dispatcher Pattern (`llm_file_assistant.py`)**: An explicit allowlisted mapping (`TOOL_DISPATCHER`) paired with strict Pydantic models (`TOOL_ARG_MODELS`, `extra="forbid"`). Never uses `eval()` or `exec()`.
-3. **Adapter Pattern (`llm_file_assistant.py`)**: Normalizes provider interfaces behind a unified OpenAI-compatible Chat Completions path plus a `to_anthropic_tools()` / `_call_anthropic()` translator.
+3. **Adapter Pattern (`llm_file_assistant.py`)**: OpenAI, Google Gemini, Groq, and Ollama share an OpenAI-compatible Chat Completions path via `base_url`, while Anthropic uses `to_anthropic_tools()` / `_call_anthropic()` for native Messages API tool blocks.
 
 ---
 
@@ -101,17 +112,17 @@ sequenceDiagram
 
 ### Security Boundaries
 - **Split Read / Write Sandboxes**: `_resolve_safe_path()` anchors relative paths to `PROJECT_ROOT` and resolves `..` segments and symlinks before checking containment:
-  - `read_file`, `list_files`, `search_in_file`: restricted to `resumes/` and `output/` (`.env`, `.py` source files, and parent directories are blocked with `ACCESS_DENIED`).
-  - `write_file`: restricted strictly to `output/` with an explicit extension allowlist (`.txt`, `.md`, `.json`, `.csv`).
+  - `read_file`, `list_files`, `search_in_file`: restricted to `resumes/` (`.pdf`, `.docx`, `.txt`) and `output/` (`.txt`, `.md`, `.json`, `.csv`, `.log`). `.env`, `.py` source files, and parent directories are blocked with `ACCESS_DENIED`, and binary payloads disguised as `.txt` are rejected with `EXTRACTION_FAILED`.
+  - `write_file`: restricted strictly to `output/` with an explicit extension allowlist (`.txt`, `.md`, `.json`, `.csv`) and safe `overwrite=False` default (`OVERWRITE_DENIED` unless explicitly authorized in the user's request).
 - **Symlink Escape Prevention**: Symlink components inside permitted folders are rejected by `_has_symlink_component()` and skipped during `list_files()`.
-- **Indirect Prompt Injection Defense**: The static system prompt instructs the model to treat file contents strictly as untrusted data, while Python-level path sandboxing enforces containment even if a model proposes an unauthorized path.
-- **Runaway Loop & File-Size Guards**: Enforces `MAX_FILE_SIZE_BYTES = 10 MB`, `DEFAULT_MAX_TURNS = 8`, `DEFAULT_MAX_TOOL_CALLS = 20`, and blocks repeated identical `(tool, args)` calls (`DUPLICATE_CALL_BLOCKED`).
+- **Indirect Prompt Injection Defense**: The static system prompt instructs the model to treat file contents strictly as untrusted data, while Python-level path sandboxing and user-intent `overwrite` gating block unauthorized reads/overwrites even if a model proposes them.
+- **Runaway Loop, Limit & File-Size Guards**: Enforces `MAX_FILE_SIZE_BYTES = 10 MB`, positive integer validation on `max_chars` / `max_matches` (rejecting `0` or negative bypasses), `DEFAULT_MAX_TURNS = 8`, `DEFAULT_MAX_TOOL_CALLS = 20`, `MAX_FILES_PER_REQUEST = 10`, and canonical JSON/path normalization for duplicate-call blocking (`DUPLICATE_CALL_BLOCKED`).
 
 ### Token-Minimization Design
-- **Search-First Policy**: Instructs the model to run `list_files` → `search_in_file` (with concise core keywords such as `"Python"`) before calling `read_file`, avoiding unnecessary full-document payloads.
-- **Compact Serialization**: Tool outputs are serialized with `json.dumps(..., separators=(",", ":"))` instead of pretty-printed indentation.
-- **Lean Schemas & Static Prefix**: Internal bounds (`max_chars=12000`, `context_radius=60`, `max_matches=15`) remain Python defaults rather than schema properties, and `SYSTEM_PROMPT` + `TOOLS_SCHEMA` remain byte-for-byte static across turns to preserve provider prefix caching.
-- **REPL Context Compaction**: `_compact_prior_read_outputs()` collapses raw `read_file` contents from completed prior interactive turns into compact metadata stubs, and `/clear` resets history cleanly.
+- **Search-First Policy**: Instructs the model to run `list_files` → `search_in_file` (with concise core keywords such as `"Python"`) before calling `read_file`, avoiding unnecessary full-document payloads (`4,999` bytes vs. `9,791` bytes across all 8 sample resumes after LLM-boundary slimming).
+- **LLM-Boundary Payload Slimming & Compact JSON**: Tool results are serialized with `json.dumps(..., separators=(",", ":"))` and `_slim_tool_payload_for_llm()` strips zero-information boilerplate keys (`error: null`, `error_code: null`, `warnings: []`, duplicate `filename`/`extension`) and caps LLM-facing search snippets at `5` (`DEFAULT_LLM_MAX_MATCHES`) while preserving exact `match_count` and full Python return contracts in `fs_tools.py`.
+- **Lean Schemas & Static Prefix**: Internal bounds (`max_chars=12000`, `context_radius=60`, `max_matches=15`) remain Python defaults rather than schema properties, and concise `SYSTEM_PROMPT` + `TOOLS_SCHEMA` remain byte-for-byte static across turns to preserve provider prefix caching.
+- **Completed-Turn REPL Compaction**: `_compact_prior_read_outputs()` runs only after a query completes, collapsing bulky `read_file` payloads (`>= 1500` chars by default, configurable via `compact_threshold_chars` / `LLM_COMPACT_THRESHOLD_CHARS`) into metadata stubs while retaining `filepath` and `extraction_status`. `/clear` resets history cleanly.
 
 ---
 
@@ -124,7 +135,7 @@ LLM-Powered-File-System-Assistant/
 ├── dummy_data_generator.py      # Generates 8 fictional resumes + GROUND_TRUTH_MANIFEST
 ├── demo.py                      # Guided interactive & --auto walkthrough runner
 ├── demo_script.md               # 2:30 video recording script & storyboard
-├── requirements.txt             # Pinned Python dependencies
+├── requirements.txt             # Tested minimum dependency bounds (verified on Python 3.14.6)
 ├── pytest.ini                   # Pytest discovery & coverage configuration
 ├── .env.example                 # Template for optional live LLM provider keys
 ├── .gitignore                   # Excludes .env, caches, coverage & temp files
@@ -139,11 +150,11 @@ LLM-Powered-File-System-Assistant/
 │   ├── resume_grace_hopper.docx # Principal Systems Architect (DOCX w/ C++ & .NET)
 │   └── resume_john_doe.pdf      # Lead Python & Cloud Architect (2-page PDF)
 ├── output/                      # Write sandbox for generated summaries & reports
-│   └── summary_resume_john_doe.txt
-└── tests/                       # Isolated pytest suite (29 tests)
+│   └── sample_summary_john_doe.txt
+└── tests/                       # Isolated pytest suite
     ├── conftest.py              # tmp_path sandbox fixtures & document helpers
     ├── test_fs_tools.py         # Core tools, edge cases, security & manifest tests
-    └── test_assistant.py        # Schemas, parallel calls, loop guards & mock tests
+    └── test_assistant.py        # Schemas, call correlation, loop guards & mock tests
 ```
 
 ---
@@ -231,6 +242,8 @@ v [TOOL RESULT] {"success":true,"filepath":"resumes/resume_john_doe.pdf","keywor
 - resume_frank_moore.txt (3 match(es))
 - resume_grace_hopper.docx (4 match(es))
 - resume_john_doe.pdf (9 match(es))
+
+No matches (2): resume_bob_williams.txt, resume_eva_green.pdf
 ```
 
 ### C. Interactive REPL Mode
@@ -294,14 +307,14 @@ pdfs = fs_tools.list_files("resumes", extension=".pdf")
 # ]
 ```
 
-### 3. `write_file(filepath: str, content: str, overwrite: bool = True) -> dict`
-Atomically writes UTF-8 text to a file inside `output/`, automatically creating parent subdirectories.
+### 3. `write_file(filepath: str, content: str, overwrite: bool = False) -> dict`
+Atomically writes UTF-8 text to a file inside `output/`, automatically creating parent subdirectories and blocking silent overwrites unless `overwrite=True`.
 ```python
 res = fs_tools.write_file("output/summary_resume_john_doe.txt", "Resume Summary: John Doe...")
 # {
 #   "success": True,
 #   "filepath": "output/summary_resume_john_doe.txt",
-#   "bytes_written": 784,
+#   "bytes_written": 820,
 #   "created": True,
 #   "overwritten": False,
 #   "error": None,
@@ -317,10 +330,10 @@ res = fs_tools.search_in_file("resumes/resume_grace_hopper.docx", "C++")
 #   "success": True,
 #   "filepath": "resumes/resume_grace_hopper.docx",
 #   "keyword": "C++",
-#   "match_count": 2,
+#   "match_count": 3,
 #   "matches_truncated": False,
 #   "matches": [
-#     {"match_index": 1, "line_number": 5, "snippet": "...high-performance backend platforms in Python, [C++], and .NET."}
+#     {"match_index": 1, "line_number": 5, "snippet": "...and high-performance backend platforms in Python, [C++], and .NET."}
 #   ],
 #   "error": None,
 #   "error_code": None
@@ -333,15 +346,16 @@ res = fs_tools.search_in_file("resumes/resume_grace_hopper.docx", "C++")
 
 | Error Code | Source | Meaning |
 | :--- | :--- | :--- |
-| `FILE_NOT_FOUND` / `DIRECTORY_NOT_FOUND` | `fs_tools` / Dispatcher | Target file or directory does not exist |
+| `FILE_NOT_FOUND` / `DIRECTORY_NOT_FOUND` / `NOT_A_DIRECTORY` | `fs_tools` / Dispatcher | Target file, directory, or non-directory path error |
 | `ACCESS_DENIED` | `fs_tools` / Dispatcher | Path traversal (`..`), unauthorized folder, or symlink escape blocked |
 | `UNSUPPORTED_FILE_TYPE` | `fs_tools` | File extension outside allowed read or write extensions |
 | `FILE_TOO_LARGE` | `fs_tools` | File exceeds 10 MB safety cap |
 | `ENCRYPTED_PDF` / `EXTRACTION_FAILED` | `fs_tools` | Encrypted, corrupted, or undecodable document |
 | `EMPTY_KEYWORD` | `fs_tools` | Empty or whitespace-only search keyword |
-| `OVERWRITE_DENIED` | `fs_tools` | File exists and `overwrite=False` |
-| `UNKNOWN_TOOL` / `INVALID_JSON` / `INVALID_ARGUMENT` | Dispatcher | Unregistered tool, broken JSON, or Pydantic schema mismatch |
-| `TOOL_LIMIT_EXCEEDED` / `DUPLICATE_CALL_BLOCKED` | Orchestrator | Tool-call budget exhausted or identical repeated call stopped |
+| `OVERWRITE_DENIED` | `fs_tools` | File exists and `overwrite=False` (default) |
+| `UNKNOWN_TOOL` / `INVALID_JSON` / `INVALID_ARGUMENT` | Dispatcher / `fs_tools` | Unregistered tool, broken JSON, invalid limits (`<= 0`), or Pydantic schema mismatch |
+| `TOOL_TIMEOUT` / `TOOL_EXECUTION_ERROR` | Dispatcher | Tool timed out or raised an unexpected runtime error |
+| `TOOL_LIMIT_EXCEEDED` / `DUPLICATE_CALL_BLOCKED` | Orchestrator | Tool-call budget exhausted or normalized duplicate call stopped |
 
 ---
 
@@ -370,18 +384,9 @@ All tests use isolated `tmp_path` fixtures via `tests/conftest.py` so running `p
 pytest --cov=fs_tools --cov=llm_file_assistant --cov-report=term-missing
 ```
 
-Observed results on Python `3.14.6`:
-```text
-29 passed in 0.86s
+Run the command above to verify the full suite (verified offline baseline on Python `3.14.6`: **52 passed in 2.01s**, **91%** `fs_tools.py`, **85%** `llm_file_assistant.py`, **87%** overall coverage across PDF/DOCX/TXT extraction, binary-TXT rejection, image-only PDF warnings, DOCX block order & first/even headers/footers, limit validation, atomic writes & overwrite/intent protection, sandbox containment, normalized duplicate detection, LLM-boundary payload slimming, and mock/client orchestration).
 
-Name                    Stmts   Miss  Cover
--------------------------------------------
-fs_tools.py               280     25    91%
-llm_file_assistant.py     485    113    77%
--------------------------------------------
-TOTAL                     765    138    82%
-```
-*(Uncovered lines correspond primarily to interactive CLI `main()` input loops and live SDK network branches verified via mocked OpenAI/Anthropic clients.)*
+> **Live-Provider Verification Note:** All automated tests use isolated `tmp_path` fixtures and fake/mock clients with zero API charges. Before submitting or recording a live demo, add one API key to `.env` (for example `OPENAI_API_KEY` or `GEMINI_API_KEY`) and run `python llm_file_assistant.py --query "Find resumes mentioning Python experience"` to observe live tool calls and `[USAGE]` telemetry.
 
 ---
 
@@ -389,11 +394,11 @@ TOTAL                     765    138    82%
 
 See [demo_script.md](demo_script.md) for the complete storyboard synchronized with `python demo.py`:
 1. **0:00 – 0:25** — Architecture overview (`fs_tools.py` vs. `llm_file_assistant.py`)
-2. **0:25 – 0:55** — Automated verification (`pytest`, 29 isolated tests)
+2. **0:25 – 0:55** — Automated verification (`pytest`)
 3. **0:55 – 1:25** — Query 1: `Read all resumes in the resumes folder`
 4. **1:25 – 1:55** — Query 2: `Find resumes mentioning Python experience`
 5. **1:55 – 2:20** — Query 3: `Create a summary file for resume_john_doe.pdf` + verify `output/summary_resume_john_doe.txt`
-6. **2:20 – 2:35** — Security check (`read_file('.env')` → `ACCESS_DENIED`) & closing summary
+6. **2:20 – 2:35** — Security & overwrite checks (`read_file('.env')` → `ACCESS_DENIED`, `write_file` → `OVERWRITE_DENIED`) & closing summary
 
 ---
 

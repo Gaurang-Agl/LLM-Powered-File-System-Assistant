@@ -24,3 +24,9 @@ Thumbs.db
 desktop.ini
 ~$*
 *.tmp
+
+# Generated runtime summaries (sample reference preserved separately)
+output/summary_*.txt
+
+# Local cross-model review reference (kept out of public repo)
+implementation.md

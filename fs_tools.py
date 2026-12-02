@@ -4,7 +4,7 @@ fs_tools.py - Core File System Tools Module (Part A)
 Provides four sandboxed, structured file-system tools for document intelligence:
 1. read_file(filepath: str, max_chars: Optional[int] = 12000) -> dict
 2. list_files(directory: str = "resumes", extension: Optional[str] = None) -> list
-3. write_file(filepath: str, content: str, overwrite: bool = True) -> dict
+3. write_file(filepath: str, content: str, overwrite: bool = False) -> dict
 4. search_in_file(filepath: str, keyword: str, context_radius: int = 60, max_matches: int = 15) -> dict
 
 Design & Security Guarantees:
@@ -33,8 +33,12 @@ except ImportError:
 
 try:
     from docx import Document
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
 except ImportError:
     Document = None
+    Table = None
+    Paragraph = None
 
 # ============================================================================
 # 1. WORKSPACE CONFIGURATION & SECURITY POLICY
@@ -44,9 +48,14 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 READ_ROOTS: Tuple[Path, ...] = (PROJECT_ROOT / "resumes", PROJECT_ROOT / "output")
 WRITE_ROOTS: Tuple[Path, ...] = (PROJECT_ROOT / "output",)
 
-ALLOWED_READ_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".json", ".csv", ".log"}
-ALLOWED_WRITE_EXTENSIONS = {".txt", ".md", ".json", ".csv"}
+ALLOWED_RESUME_EXTENSIONS = {".pdf", ".docx", ".txt"}
+ALLOWED_OUTPUT_EXTENSIONS = {".txt", ".md", ".json", ".csv"}
+ALLOWED_READ_EXTENSIONS = ALLOWED_RESUME_EXTENSIONS | ALLOWED_OUTPUT_EXTENSIONS | {".log"}
+ALLOWED_WRITE_EXTENSIONS = ALLOWED_OUTPUT_EXTENSIONS
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB safety cap
+DEFAULT_MAX_CHARS = 12000
+DEFAULT_CONTEXT_RADIUS = 60
+DEFAULT_MAX_MATCHES = 15
 IGNORED_FILENAMES = {".DS_Store", "Thumbs.db", "desktop.ini"}
 
 
@@ -142,6 +151,15 @@ def _extract_txt(path: Path) -> Tuple[str, Dict[str, Any], List[str]]:
     raw_bytes = path.read_bytes()
     warnings: List[str] = []
 
+    if raw_bytes:
+        # Reject binary payloads disguised as .txt before permissive 8-bit fallback decoding
+        control_bytes = sum(1 for b in raw_bytes if b < 32 and b not in (9, 10, 12, 13))
+        if b"\x00" in raw_bytes or (control_bytes / len(raw_bytes)) > 0.05:
+            raise ExtractionError(
+                "EXTRACTION_FAILED",
+                f"File '{path.name}' appears to contain binary data and cannot be read as text.",
+            )
+
     if raw_bytes.startswith(b"\xef\xbb\xbf"):
         encoding_order = ("utf-8-sig", "utf-8", "cp1252", "latin-1")
     else:
@@ -235,8 +253,26 @@ def _extract_docx_tables(tables: Iterable[Any]) -> List[str]:
     return lines
 
 
+def _collect_docx_header_footer(
+    parts: Iterable[Any], seen_blocks: set[str], blocks: List[str]
+) -> None:
+    """Extracts unique non-empty paragraphs and tables from DOCX header/footer parts."""
+    for part in parts:
+        if part is None:
+            continue
+        lines = [p.text.strip() for p in getattr(part, "paragraphs", ()) if p.text.strip()]
+        lines.extend(_extract_docx_tables(getattr(part, "tables", ())))
+        block_text = "\n".join(lines).strip()
+        if block_text and block_text not in seen_blocks:
+            seen_blocks.add(block_text)
+            blocks.append(block_text)
+
+
 def _extract_docx(path: Path) -> Tuple[str, Dict[str, Any], List[str]]:
-    """Extracts DOCX body paragraphs, deduplicated table cells, headers, and footers."""
+    """
+    Extracts DOCX headers (default, first-page, even-page), body blocks in original
+    paragraph/table order with merged-cell deduplication, and footers.
+    """
     if Document is None:
         raise ExtractionError("MISSING_DEPENDENCY", "python-docx library is not installed. Run 'pip install python-docx'.")
 
@@ -245,27 +281,40 @@ def _extract_docx(path: Path) -> Tuple[str, Dict[str, Any], List[str]]:
         blocks: List[str] = []
         seen_header_footer: set[str] = set()
 
-        # Section headers
         for section in doc.sections:
-            header_lines = [p.text.strip() for p in section.header.paragraphs if p.text.strip()]
-            header_lines.extend(_extract_docx_tables(section.header.tables))
-            header_block = "\n".join(header_lines).strip()
-            if header_block and header_block not in seen_header_footer:
-                seen_header_footer.add(header_block)
-                blocks.append(header_block)
+            _collect_docx_header_footer(
+                (
+                    getattr(section, "header", None),
+                    getattr(section, "first_page_header", None),
+                    getattr(section, "even_page_header", None),
+                ),
+                seen_header_footer,
+                blocks,
+            )
 
-        # Body paragraphs and tables
-        blocks.extend(p.text.strip() for p in doc.paragraphs if p.text.strip())
-        blocks.extend(_extract_docx_tables(doc.tables))
+        body = getattr(getattr(doc, "element", None), "body", None)
+        if body is not None and Paragraph is not None and Table is not None:
+            for child in body.iterchildren():
+                if child.tag.endswith("}p"):
+                    text = Paragraph(child, doc).text.strip()
+                    if text:
+                        blocks.append(text)
+                elif child.tag.endswith("}tbl"):
+                    blocks.extend(_extract_docx_tables([Table(child, doc)]))
+        else:
+            blocks.extend(p.text.strip() for p in doc.paragraphs if p.text.strip())
+            blocks.extend(_extract_docx_tables(doc.tables))
 
-        # Section footers
         for section in doc.sections:
-            footer_lines = [p.text.strip() for p in section.footer.paragraphs if p.text.strip()]
-            footer_lines.extend(_extract_docx_tables(section.footer.tables))
-            footer_block = "\n".join(footer_lines).strip()
-            if footer_block and footer_block not in seen_header_footer:
-                seen_header_footer.add(footer_block)
-                blocks.append(footer_block)
+            _collect_docx_header_footer(
+                (
+                    getattr(section, "footer", None),
+                    getattr(section, "first_page_footer", None),
+                    getattr(section, "even_page_footer", None),
+                ),
+                seen_header_footer,
+                blocks,
+            )
 
         extracted_text = "\n".join(blocks).strip()
         warnings: List[str] = []
@@ -295,11 +344,23 @@ _EXTRACTORS: Dict[str, Callable[[Path], Tuple[str, Dict[str, Any], List[str]]]] 
 # 3. CORE FILE SYSTEM TOOLS (PART A)
 # ============================================================================
 
-def read_file(filepath: str, max_chars: Optional[int] = 12000) -> Dict[str, Any]:
+def read_file(filepath: str, max_chars: Optional[int] = DEFAULT_MAX_CHARS) -> Dict[str, Any]:
     """
     Read a supported document (.pdf, .docx, .txt, etc.) inside the read sandbox
     and return extracted text, lean metadata, and warnings/errors.
     """
+    if max_chars is not None and (
+        isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars <= 0
+    ):
+        return _error_payload(
+            filepath,
+            "INVALID_ARGUMENT",
+            "max_chars must be a positive integer or None.",
+            content="",
+            metadata={},
+            warnings=[],
+        )
+
     try:
         target = _resolve_safe_path(filepath, READ_ROOTS)
     except ValueError as val_err:
@@ -328,11 +389,14 @@ def read_file(filepath: str, max_chars: Optional[int] = 12000) -> Dict[str, Any]
         )
 
     ext = target.suffix.lower()
-    if ext not in ALLOWED_READ_EXTENSIONS or ext not in _EXTRACTORS:
+    in_output_root = any(target.is_relative_to(root.resolve()) for root in WRITE_ROOTS)
+    allowed_exts = ALLOWED_READ_EXTENSIONS if in_output_root else ALLOWED_RESUME_EXTENSIONS
+    if ext not in allowed_exts or ext not in _EXTRACTORS:
+        supported = ", ".join(sorted(allowed_exts))
         return _error_payload(
             filepath,
             "UNSUPPORTED_FILE_TYPE",
-            f"Unsupported file extension '{ext}'. Supported: .pdf, .docx, .txt",
+            f"Unsupported file extension '{ext or '(none)'}'. Supported here: {supported}",
             content="",
             metadata={},
             warnings=[],
@@ -365,7 +429,7 @@ def read_file(filepath: str, max_chars: Optional[int] = 12000) -> Dict[str, Any]
     word_count = len(extracted_text.split())
     truncated = False
 
-    if max_chars is not None and max_chars > 0 and full_char_count > max_chars:
+    if max_chars is not None and full_char_count > max_chars:
         extracted_text = (
             extracted_text[:max_chars]
             + f"\n[... Truncated at {max_chars} of {full_char_count} chars ...]"
@@ -443,11 +507,20 @@ def list_files(directory: str = "resumes", extension: Optional[str] = None) -> L
     return results
 
 
-def write_file(filepath: str, content: str, overwrite: bool = True) -> Dict[str, Any]:
+def write_file(filepath: str, content: str, overwrite: bool = False) -> Dict[str, Any]:
     """
     Atomically write UTF-8 text content to a safe file inside the `output/` sandbox.
-    Automatically creates missing parent directories within `output/`.
+    Protects existing files unless `overwrite=True` and creates missing folders inside `output/`.
     """
+    if not isinstance(overwrite, bool):
+        return _error_payload(
+            filepath,
+            "INVALID_ARGUMENT",
+            "overwrite must be a boolean.",
+            bytes_written=0,
+            created=False,
+            overwritten=False,
+        )
     if not isinstance(content, str):
         return _error_payload(
             filepath,
@@ -517,6 +590,18 @@ def write_file(filepath: str, content: str, overwrite: bool = True) -> Dict[str,
             tmp_file.flush()
             tmp_path = Path(tmp_file.name)
 
+        if not overwrite and target.exists():
+            if tmp_path is not None and tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+            return _error_payload(
+                filepath,
+                "OVERWRITE_DENIED",
+                f"File '{_to_rel_posix(target)}' already exists and overwrite is disabled.",
+                bytes_written=0,
+                created=False,
+                overwritten=False,
+            )
+
         os.replace(tmp_path, target)
     except Exception as write_err:
         if tmp_path is not None and tmp_path.exists():
@@ -545,8 +630,8 @@ def write_file(filepath: str, content: str, overwrite: bool = True) -> Dict[str,
 def search_in_file(
     filepath: str,
     keyword: str,
-    context_radius: int = 60,
-    max_matches: int = 15,
+    context_radius: int = DEFAULT_CONTEXT_RADIUS,
+    max_matches: int = DEFAULT_MAX_MATCHES,
 ) -> Dict[str, Any]:
     """
     Search for a keyword/phrase case-insensitively in a document.
@@ -554,6 +639,28 @@ def search_in_file(
     across PDF line breaks while preserving exact original line numbers, and caps
     returned snippets for minimal LLM token usage.
     """
+    if isinstance(context_radius, bool) or not isinstance(context_radius, int) or context_radius < 0:
+        return _error_payload(
+            filepath,
+            "INVALID_ARGUMENT",
+            "context_radius must be a non-negative integer.",
+            keyword=keyword,
+            match_count=0,
+            matches_truncated=False,
+            matches=[],
+        )
+
+    if isinstance(max_matches, bool) or not isinstance(max_matches, int) or max_matches <= 0:
+        return _error_payload(
+            filepath,
+            "INVALID_ARGUMENT",
+            "max_matches must be a positive integer.",
+            keyword=keyword,
+            match_count=0,
+            matches_truncated=False,
+            matches=[],
+        )
+
     if not isinstance(keyword, str) or not keyword.strip():
         return _error_payload(
             filepath,
@@ -586,7 +693,7 @@ def search_in_file(
 
     for match in pattern.finditer(content):
         total_matches += 1
-        if max_matches <= 0 or len(matches) < max_matches:
+        if len(matches) < max_matches:
             line_number = content[: match.start()].count("\n") + 1
             start_pos = max(0, match.start() - context_radius)
             end_pos = min(len(content), match.end() + context_radius)
@@ -615,7 +722,7 @@ def search_in_file(
         "filepath": file_result["filepath"],
         "keyword": keyword,
         "match_count": total_matches,
-        "matches_truncated": max_matches > 0 and total_matches > max_matches,
+        "matches_truncated": total_matches > max_matches,
         "matches": matches,
         "error": None,
         "error_code": None,

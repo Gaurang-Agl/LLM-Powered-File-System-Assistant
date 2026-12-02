@@ -34,43 +34,51 @@ GROUND_TRUTH_MANIFEST: Dict[str, Dict[str, Any]] = {
         "expected_pages": 2,
         "expected_python_match": True,
         "expected_skills": ["Python", "FastAPI", "PostgreSQL", "AWS", "Docker"],
+        "expected_search_counts": {"Python": 9, "AWS": 4},
     },
     "resume_alice_smith.docx": {
         "format": ".docx",
         "expected_python_match": True,
         "expected_skills": ["Python", "PyTorch", "TensorFlow", "FastAPI"],
+        "expected_search_counts": {"Python": 4},
     },
     "resume_bob_williams.txt": {
         "format": ".txt",
         "expected_python_match": False,
         "expected_skills": ["React", "TypeScript", "Next.js"],
+        "expected_search_counts": {"Python": 0},
     },
     "resume_carol_davis.pdf": {
         "format": ".pdf",
         "expected_pages": 1,
         "expected_python_match": True,
         "expected_skills": ["Kubernetes", "Terraform", "Python", "AWS"],
+        "expected_search_counts": {"Python": 3},
     },
     "resume_david_miller.docx": {
         "format": ".docx",
         "expected_python_match": True,
         "expected_skills": ["Python", "Django", "Vue.js", "PostgreSQL"],
+        "expected_search_counts": {"Python": 3},
     },
     "resume_eva_green.pdf": {
         "format": ".pdf",
         "expected_pages": 1,
         "expected_python_match": False,
         "expected_skills": ["SQL", "Tableau", "Snowflake", "PowerBI"],
+        "expected_search_counts": {"Python": 0},
     },
     "resume_frank_moore.txt": {
         "format": ".txt",
         "expected_python_match": True,
         "expected_skills": ["Go", "Python", "gRPC", "Redis"],
+        "expected_search_counts": {"Python": 3},
     },
     "resume_grace_hopper.docx": {
         "format": ".docx",
         "expected_python_match": True,
         "expected_skills": ["Python", "C++", ".NET", "Distributed Systems"],
+        "expected_search_counts": {"Python": 4, "C++": 3, ".NET": 3},
     },
 }
 

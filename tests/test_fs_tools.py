@@ -7,10 +7,16 @@ literal & cross-line searching, symlink/path-traversal sandboxing, and ground-tr
 
 from __future__ import annotations
 
+import io
 import os
+import struct
+import zlib
 from pathlib import Path
 
 import pytest
+from docx import Document
+from reportlab.lib.utils import ImageReader
+from reportlab.pdfgen import canvas
 
 import dummy_data_generator
 import fs_tools
@@ -37,6 +43,10 @@ def test_sample_dataset_matches_ground_truth_manifest():
 
         py_search = fs_tools.search_in_file(f"resumes/{fname}", "Python")
         assert (py_search["match_count"] > 0) is expected["expected_python_match"]
+        for kw, expected_count in expected.get("expected_search_counts", {}).items():
+            kw_search = fs_tools.search_in_file(f"resumes/{fname}", kw)
+            assert kw_search["success"] is True
+            assert kw_search["match_count"] == expected_count
 
 
 # ============================================================================
@@ -189,6 +199,12 @@ def test_write_file_atomic_nested_and_overwrite_policy(isolated_sandbox):
     assert first["bytes_written"] == len("First line — UTF8 ✓".encode("utf-8"))
     assert (tmp_path / target).read_text(encoding="utf-8") == "First line — UTF8 ✓"
 
+    # Default overwrite=False protects existing files unless explicitly enabled
+    default_blocked = fs_tools.write_file(target, "Second")
+    assert default_blocked["success"] is False
+    assert default_blocked["error_code"] == "OVERWRITE_DENIED"
+    assert (tmp_path / target).read_text(encoding="utf-8") == "First line — UTF8 ✓"
+
     blocked_overwrite = fs_tools.write_file(target, "Second", overwrite=False)
     assert blocked_overwrite["success"] is False
     assert blocked_overwrite["error_code"] == "OVERWRITE_DENIED"
@@ -198,6 +214,10 @@ def test_write_file_atomic_nested_and_overwrite_policy(isolated_sandbox):
     assert allowed_overwrite["success"] is True
     assert allowed_overwrite["created"] is False
     assert allowed_overwrite["overwritten"] is True
+
+    invalid_flag = fs_tools.write_file(target, "Third", overwrite="yes")  # type: ignore[arg-type]
+    assert invalid_flag["success"] is False
+    assert invalid_flag["error_code"] == "INVALID_ARGUMENT"
 
 
 def test_write_file_atomic_failure_preserves_existing(isolated_sandbox, monkeypatch):
@@ -209,7 +229,7 @@ def test_write_file_atomic_failure_preserves_existing(isolated_sandbox, monkeypa
         raise OSError("Simulated disk failure")
 
     monkeypatch.setattr(os, "replace", boom)
-    res = fs_tools.write_file("output/safe.txt", "NEW_CORRUPT_CONTENT")
+    res = fs_tools.write_file("output/safe.txt", "NEW_CORRUPT_CONTENT", overwrite=True)
     assert res["success"] is False
     assert res["error_code"] == "FILE_WRITE_ERROR"
     assert target.read_text(encoding="utf-8") == "ORIGINAL_CONTENT"
@@ -320,3 +340,152 @@ def test_search_empty_keyword_returns_validation_error(isolated_sandbox):
     res = fs_tools.search_in_file("resumes/a.txt", "   ")
     assert res["success"] is False
     assert res["error_code"] == "EMPTY_KEYWORD"
+
+
+def test_read_and_search_reject_zero_and_negative_limits(isolated_sandbox):
+    _, resumes_dir, _ = isolated_sandbox
+    (resumes_dir / "a.txt").write_text("Python " * 10, encoding="utf-8")
+
+    assert fs_tools.read_file("resumes/a.txt", max_chars=0)["error_code"] == "INVALID_ARGUMENT"
+    assert fs_tools.read_file("resumes/a.txt", max_chars=-5)["error_code"] == "INVALID_ARGUMENT"
+    assert fs_tools.search_in_file("resumes/a.txt", "Python", max_matches=0)["error_code"] == "INVALID_ARGUMENT"
+    assert fs_tools.search_in_file("resumes/a.txt", "Python", max_matches=-1)["error_code"] == "INVALID_ARGUMENT"
+    assert fs_tools.search_in_file("resumes/a.txt", "Python", context_radius=-1)["error_code"] == "INVALID_ARGUMENT"
+
+    zero_ctx = fs_tools.search_in_file("resumes/a.txt", "Python", context_radius=0, max_matches=2)
+    assert zero_ctx["success"] is True
+    assert zero_ctx["match_count"] == 10
+    assert len(zero_ctx["matches"]) == 2
+    assert zero_ctx["matches_truncated"] is True
+
+
+def test_read_file_image_only_pdf_warns_without_ocr(isolated_sandbox):
+    _, resumes_dir, _ = isolated_sandbox
+
+    def _png_chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+        + _png_chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00"))
+        + _png_chunk(b"IEND", b"")
+    )
+
+    img_pdf = resumes_dir / "scanned_image.pdf"
+    c = canvas.Canvas(str(img_pdf))
+    c.drawImage(ImageReader(io.BytesIO(png_bytes)), 100, 500, width=120, height=120)
+    c.save()
+
+    res = fs_tools.read_file("resumes/scanned_image.pdf")
+    assert res["success"] is True
+    assert res["metadata"]["page_count"] == 1
+    assert res["metadata"]["extraction_status"] == "empty"
+    assert "possible_scanned_or_blank_pdf" in res["warnings"]
+
+
+def test_read_file_docx_preserves_order_and_first_even_headers_footers(isolated_sandbox):
+    _, resumes_dir, _ = isolated_sandbox
+    doc = Document()
+    doc.settings.odd_and_even_pages_header_footer = True
+    section = doc.sections[0]
+    section.different_first_page_header_footer = True
+    section.first_page_header.paragraphs[0].text = "FIRST_PAGE_HDR"
+    section.first_page_footer.paragraphs[0].text = "FIRST_PAGE_FTR"
+    section.even_page_header.paragraphs[0].text = "EVEN_PAGE_HDR"
+    section.even_page_footer.paragraphs[0].text = "EVEN_PAGE_FTR"
+    section.header.paragraphs[0].text = "DEFAULT_HDR"
+    section.footer.paragraphs[0].text = "DEFAULT_FTR"
+
+    doc.add_paragraph("PARA_ONE")
+    tbl1 = doc.add_table(rows=1, cols=2)
+    tbl1.rows[0].cells[0].text = "TBL_ONE_K"
+    tbl1.rows[0].cells[1].text = "TBL_ONE_V"
+    doc.add_paragraph("PARA_TWO")
+    tbl2 = doc.add_table(rows=1, cols=2)
+    tbl2.rows[0].cells[0].text = "TBL_TWO_K"
+    tbl2.rows[0].cells[1].text = "TBL_TWO_V"
+    doc.save(str(resumes_dir / "ordered.docx"))
+
+    res = fs_tools.read_file("resumes/ordered.docx")
+    assert res["success"] is True
+    content = res["content"]
+    for token in ("FIRST_PAGE_HDR", "FIRST_PAGE_FTR", "EVEN_PAGE_HDR", "EVEN_PAGE_FTR", "DEFAULT_HDR", "DEFAULT_FTR"):
+        assert token in content
+    assert (
+        content.index("PARA_ONE")
+        < content.index("TBL_ONE_K | TBL_ONE_V")
+        < content.index("PARA_TWO")
+        < content.index("TBL_TWO_K | TBL_TWO_V")
+    )
+
+
+def test_partial_processing_with_unsupported_file_in_resumes(isolated_sandbox):
+    _, resumes_dir, _ = isolated_sandbox
+    (resumes_dir / "valid.txt").write_text("Python Engineer", encoding="utf-8")
+    (resumes_dir / "photo.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    listed = fs_tools.list_files("resumes")
+    assert [f["name"] for f in listed] == ["photo.png", "valid.txt"]
+
+    ok_res = fs_tools.read_file("resumes/valid.txt")
+    bad_res = fs_tools.read_file("resumes/photo.png")
+    bad_search = fs_tools.search_in_file("resumes/photo.png", "Python")
+    assert ok_res["success"] is True
+    assert bad_res["success"] is False and bad_res["error_code"] == "UNSUPPORTED_FILE_TYPE"
+    assert bad_search["success"] is False and bad_search["error_code"] == "UNSUPPORTED_FILE_TYPE"
+
+
+# ============================================================================
+# 6. V4 HARDENING & EDGE-CASE REGRESSION TESTS
+# ============================================================================
+
+def test_read_file_rejects_binary_disguised_as_txt(isolated_sandbox):
+    _, resumes_dir, _ = isolated_sandbox
+    nul_txt = resumes_dir / "nul_payload.txt"
+    nul_txt.write_bytes(b"PK\x03\x04\x00\x00binary_payload")
+    res_nul = fs_tools.read_file("resumes/nul_payload.txt")
+    assert res_nul["success"] is False
+    assert res_nul["error_code"] == "EXTRACTION_FAILED"
+
+    png_txt = resumes_dir / "fake_png.txt"
+    png_txt.write_bytes(b"\x89PNG\r\n\x1a\n")
+    res_png = fs_tools.read_file("resumes/fake_png.txt")
+    assert res_png["success"] is False
+    assert res_png["error_code"] == "EXTRACTION_FAILED"
+
+
+def test_write_file_rejects_output_traversal_and_overwrite(isolated_sandbox):
+    _, resumes_dir, _ = isolated_sandbox
+    assert fs_tools.write_file("output/../resumes/evil.txt", "bad")["error_code"] == "ACCESS_DENIED"
+    assert fs_tools.write_file("../evil.txt", "bad")["error_code"] == "ACCESS_DENIED"
+    assert not (resumes_dir / "evil.txt").exists()
+
+
+def test_read_file_empty_txt_and_empty_docx(isolated_sandbox):
+    _, resumes_dir, _ = isolated_sandbox
+    (resumes_dir / "empty.txt").write_text("   \n\t ", encoding="utf-8")
+    txt_res = fs_tools.read_file("resumes/empty.txt")
+    assert txt_res["success"] is True
+    assert txt_res["metadata"]["extraction_status"] == "empty"
+    assert "empty_document" in txt_res["warnings"]
+
+    make_docx(resumes_dir / "blank.docx", paragraphs=[""])
+    docx_res = fs_tools.read_file("resumes/blank.docx")
+    assert docx_res["success"] is True
+    assert docx_res["metadata"]["extraction_status"] == "empty"
+    assert "no_extractable_text" in docx_res["warnings"]
+
+
+def test_resumes_vs_output_read_extensions_policy(isolated_sandbox):
+    _, resumes_dir, _ = isolated_sandbox
+    (resumes_dir / "notes.json").write_text('{"k": "v"}', encoding="utf-8")
+    res_bad = fs_tools.read_file("resumes/notes.json")
+    assert res_bad["success"] is False
+    assert res_bad["error_code"] == "UNSUPPORTED_FILE_TYPE"
+
+    written = fs_tools.write_file("output/report.json", '{"status": "ok"}')
+    assert written["success"] is True
+    res_ok = fs_tools.read_file("output/report.json")
+    assert res_ok["success"] is True
+    assert '"status": "ok"' in res_ok["content"]

@@ -2,6 +2,7 @@ Resume Summary: John Doe
 ================================================
 Source File: resumes/resume_john_doe.pdf
 Role / Title: Lead Python & Cloud Architect
+Contact Email: john.doe@example.com
 Word Count: 213 | Pages: 2
 Key Skills: Python, FastAPI, Django, PostgreSQL, Docker, AWS, Redis, Celery, Kafka
 

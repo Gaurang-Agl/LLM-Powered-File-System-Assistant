@@ -56,6 +56,10 @@ def run_demo(auto_mode: bool = False, provider: str = "auto", model: str | None 
     cpp_res = fs_tools.search_in_file("resumes/resume_grace_hopper.docx", "C++")
     print(f"Literal special-char search ('C++' in resume_grace_hopper.docx): match_count={cpp_res['match_count']}")
 
+    summary_file = Path("output/summary_resume_john_doe.txt")
+    if summary_file.exists():
+        summary_file.unlink()
+
     queries = [
         ("QUERY 1: READ ALL RESUMES", "Read all resumes in the resumes folder"),
         ("QUERY 2: SEARCH PYTHON EXPERIENCE", "Find resumes mentioning Python experience"),
@@ -73,7 +77,11 @@ def run_demo(auto_mode: bool = False, provider: str = "auto", model: str | None 
     _banner("SECURITY GUARD & OUTPUT VERIFICATION")
     blocked = fs_tools.read_file(".env")
     print(f"Sandbox check read_file('.env') -> success={blocked['success']}, error_code={blocked['error_code']}")
-    summary_file = Path("output/summary_resume_john_doe.txt")
+    overwrite_blocked = fs_tools.write_file("output/summary_resume_john_doe.txt", "overwrite probe")
+    print(
+        f"Overwrite guard write_file('output/summary_resume_john_doe.txt', ...) "
+        f"-> success={overwrite_blocked['success']}, error_code={overwrite_blocked['error_code']}"
+    )
     if summary_file.exists():
         print(f"Verified output file: {summary_file.as_posix()} ({summary_file.stat().st_size} bytes)")
         print("-" * 48)
