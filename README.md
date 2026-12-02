@@ -16,6 +16,7 @@ A modular, sandboxed Python assistant that pairs LLM function calling (`llm_file
 - [Architecture and Design](#architecture-and-design)
 - [Version Evolution (v1 to v4)](#version-evolution-v1-to-v4)
 - [Setup and Usage](#setup-and-usage)
+- [Step-by-Step Verification Walkthrough (4 Steps)](#step-by-step-verification-walkthrough-4-steps)
 - [Tools and Security Contract](#tools-and-security-contract)
 - [Token Optimization](#token-optimization)
 - [Dataset and Testing](#dataset-and-testing)
@@ -89,6 +90,37 @@ python llm_file_assistant.py --query "Create a summary file for resume_john_doe.
 # Guided walkthrough (interactive pauses or --auto) & interactive REPL
 python demo.py --auto
 python llm_file_assistant.py        # REPL commands: /tools, /usage, /clear, /help, /exit
+```
+
+---
+
+## Step-by-Step Verification Walkthrough (4 Steps)
+
+Use this 4-step sequence in **Offline Deterministic Mock Mode** to verify every deliverable end-to-end:
+
+### Step 1 — Project Structure & Sample Dataset Overview
+Inspect `fs_tools.py`, `llm_file_assistant.py`, `requirements.txt`, and verify the 8 synthetic resumes (`.pdf`, `.docx`, `.txt`) in `resumes/`:
+```powershell
+Get-ChildItem resumes | Select-Object Name, Length   # macOS/Linux: ls -lh resumes/
+```
+
+### Step 2 — Automated Tests & Coverage (`pytest`)
+Run the isolated `tmp_path` test suite (**59 passed**, `90%` on `fs_tools.py`, `85%` on `llm_file_assistant.py`, **87%** overall):
+```bash
+pytest --cov=fs_tools --cov=llm_file_assistant --cov-report=term-missing
+```
+
+### Step 3 — Tool Calling, 3 Benchmark Queries & Security Guards (Offline Mock)
+Run the automated walkthrough in explicit offline mock mode to observe Part A checks (`8` files, 2-page PDF, literal `C++` match), `[TOOL CALL]` / `[TOOL RESULT]` traces for all 3 assignment queries, and `ACCESS_DENIED` / `OVERWRITE_DENIED` security guards *(omit `--auto` for interactive `Enter` pauses)*:
+```bash
+python demo.py --auto --provider mock
+```
+
+### Step 4 — Generated Output Deliverable & Dependency Check
+Inspect the generated summary created by Step 3 (`output/summary_resume_john_doe.txt`, `820` bytes) and confirm clean package integrity (`No broken requirements found.`):
+```powershell
+Get-Content output\summary_resume_john_doe.txt      # macOS/Linux: cat output/summary_resume_john_doe.txt
+python -m pip check
 ```
 
 ---
