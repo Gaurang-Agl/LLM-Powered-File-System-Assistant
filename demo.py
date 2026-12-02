@@ -1,8 +1,8 @@
 """
-demo.py - Guided & Automated Demonstration Script
+demo.py - Guided & Automated Walkthrough Script
 Author: Gaurang Agarwal
 -------------------------------------------------
-Walks through all core capabilities for a 2-3 minute walkthrough video:
+Walks through all core capabilities interactively or in automated mode:
 1. Part A smoke verification (list_files, 2-page PDF, DOCX table/header, C++ search)
 2. Query 1: "Read all resumes in the resumes folder"
 3. Query 2: "Find resumes mentioning Python experience"
@@ -10,7 +10,7 @@ Walks through all core capabilities for a 2-3 minute walkthrough video:
 5. Security & edge-case recovery demo (blocked traversal + literal C++ match)
 
 Usage:
-    python demo.py         # Interactive mode with Enter pauses (ideal for video recording)
+    python demo.py         # Interactive mode with Enter pauses
     python demo.py --auto  # Automated non-stop run
 """
 

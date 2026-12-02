@@ -28,5 +28,5 @@ desktop.ini
 # Generated runtime summaries (sample reference preserved separately)
 output/summary_*.txt
 
-# Local design and changelog notes
+# Local design and personal notes
 implementation.md
